@@ -21,8 +21,11 @@ function connectWebSocket() {
 
   ws.onmessage = async (event) => {
     try {
-      // Check if it's a tool action request from Go
       const data = JSON.parse(event.data);
+      if (data.type === "approval_request" && data.request_id) {
+        chrome.runtime.sendMessage({ type: "APPROVAL_REQUEST", approval: data }).catch(() => {});
+        return;
+      }
       if (data.request_id && data.action) {
         handleToolAction(data);
         return;
@@ -83,6 +86,17 @@ chrome.runtime.onMessage.addListener((message: any, _sender: any, sendResponse: 
   if (message.type === "SEND_CHAT") {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(message.text);
+      sendResponse({ success: true });
+    } else {
+      sendResponse({ success: false, error: "WS not connected" });
+    }
+  } else if (message.type === "APPROVAL_RESPONSE") {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({
+        type: "approval_response",
+        request_id: message.request_id,
+        approved: message.approved
+      }));
       sendResponse({ success: true });
     } else {
       sendResponse({ success: false, error: "WS not connected" });

@@ -4,7 +4,7 @@ import { useCopilotChat } from './hooks/useCopilotChat';
 declare const chrome: any;
 
 function App() {
-  const { messages, wsStatus, addMessage } = useCopilotChat();
+  const { messages, wsStatus, pendingApproval, addMessage, respondToApproval } = useCopilotChat();
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'ask' | 'act'>('ask');
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -128,6 +128,35 @@ function App() {
         })}
         <div ref={messagesEndRef} />
       </div>
+
+      {/* Human-in-the-Loop Approval Banner */}
+      {pendingApproval && (
+        <div className="mx-4 mb-2 p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 text-xs space-y-2">
+          <div className="font-semibold text-amber-300">
+            Approval Required: <span className="font-mono">{pendingApproval.action}</span>
+          </div>
+          {pendingApproval.target && (
+            <div className="text-slate-300 font-mono break-all">Target: {pendingApproval.target}</div>
+          )}
+          {pendingApproval.value && (
+            <div className="text-slate-300 font-mono break-all">Value: {pendingApproval.value}</div>
+          )}
+          <div className="flex gap-2 pt-1">
+            <button
+              onClick={() => respondToApproval(true)}
+              className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium transition-colors"
+            >
+              Approve
+            </button>
+            <button
+              onClick={() => respondToApproval(false)}
+              className="flex-1 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white font-medium transition-colors"
+            >
+              Reject
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Input Area */}
       <div className="p-4 border-t border-white/10 bg-black/20">

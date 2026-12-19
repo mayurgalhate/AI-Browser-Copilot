@@ -7,8 +7,30 @@ import (
 	"sync"
 	"time"
 
+	"browser-copilot-backend/internal/db"
 	"github.com/tmc/langchaingo/tools"
 )
+
+const (
+	actionTimeout   = 30 * time.Second
+	approvalTimeout = 90 * time.Second
+)
+
+// ApprovalRequest is sent to the browser sidebar before mutating actions execute.
+type ApprovalRequest struct {
+	Type      string `json:"type"`
+	RequestID string `json:"request_id"`
+	Action    string `json:"action"`
+	Target    string `json:"target,omitempty"`
+	Value     string `json:"value,omitempty"`
+}
+
+// ApprovalResponse is received from the browser sidebar.
+type ApprovalResponse struct {
+	Type      string `json:"type"`
+	RequestID string `json:"request_id"`
+	Approved  bool   `json:"approved"`
+}
 
 // ActionRequest is sent to the browser
 type ActionRequest struct {
@@ -25,22 +47,119 @@ type ActionResponse struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// SessionManager manages active WebSocket connections and pending tool actions
+// SessionManager manages active WebSocket connections, approvals, and pending tool actions
 type SessionManager struct {
-	mu             sync.Mutex
-	PendingActions map[string]chan string
-	SendToBrowser  func(sessionID string, msg []byte) error
+	mu               sync.Mutex
+	PendingActions   map[string]chan string
+	PendingApprovals map[string]chan bool
+	RequireApproval  bool
+	SendToBrowser    func(sessionID string, msg []byte) error
 }
 
 var GlobalSessionManager = &SessionManager{
-	PendingActions: make(map[string]chan string),
+	PendingActions:   make(map[string]chan string),
+	PendingApprovals: make(map[string]chan bool),
+	RequireApproval:  true,
+}
+
+// RequiresApproval returns true for browser actions that mutate page state or navigate.
+func RequiresApproval(action string) bool {
+	switch action {
+	case "click", "fill_input", "navigate", "browser_history":
+		return true
+	default:
+		return false
+	}
+}
+
+func logBrowserAction(sessionID, action, target, value, status string) {
+	if db.PG == nil {
+		return
+	}
+	payload, _ := json.Marshal(map[string]string{"target": target, "value": value})
+	_, _ = db.PG.Exec(
+		`INSERT INTO browser_actions (session_id, action_type, payload, status) VALUES ($1, $2, $3, $4)`,
+		sessionID, action, string(payload), status,
+	)
+}
+
+func (s *SessionManager) RequestApproval(sessionID, action, target, value string) (bool, error) {
+	if s.SendToBrowser == nil {
+		return false, fmt.Errorf("no browser connection available")
+	}
+
+	requestID := fmt.Sprintf("appr-%d", time.Now().UnixNano())
+	ch := make(chan bool, 1)
+
+	s.mu.Lock()
+	if s.PendingApprovals == nil {
+		s.PendingApprovals = make(map[string]chan bool)
+	}
+	s.PendingApprovals[requestID] = ch
+	s.mu.Unlock()
+
+	msg, _ := json.Marshal(ApprovalRequest{
+		Type:      "approval_request",
+		RequestID: requestID,
+		Action:    action,
+		Target:    target,
+		Value:     value,
+	})
+
+	if err := s.SendToBrowser(sessionID, msg); err != nil {
+		s.mu.Lock()
+		delete(s.PendingApprovals, requestID)
+		s.mu.Unlock()
+		return false, err
+	}
+
+	select {
+	case approved := <-ch:
+		return approved, nil
+	case <-time.After(approvalTimeout):
+		s.mu.Lock()
+		delete(s.PendingApprovals, requestID)
+		s.mu.Unlock()
+		return false, fmt.Errorf("timeout waiting for user approval")
+	}
+}
+
+func (s *SessionManager) ResolveApproval(requestID string, approved bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if ch, ok := s.PendingApprovals[requestID]; ok {
+		ch <- approved
+		delete(s.PendingApprovals, requestID)
+	}
 }
 
 func (s *SessionManager) DispatchAction(sessionID, action, target, value string) (string, error) {
+	if s.SendToBrowser == nil {
+		return "", fmt.Errorf("no browser connection available")
+	}
+
+	if s.RequireApproval && RequiresApproval(action) {
+		logBrowserAction(sessionID, action, target, value, "pending")
+		approved, err := s.RequestApproval(sessionID, action, target, value)
+		if err != nil {
+			logBrowserAction(sessionID, action, target, value, "timeout")
+			return "", err
+		}
+		if !approved {
+			logBrowserAction(sessionID, action, target, value, "rejected")
+			return "Action rejected by user", nil
+		}
+		logBrowserAction(sessionID, action, target, value, "approved")
+	}
+
 	requestID := fmt.Sprintf("%d", time.Now().UnixNano())
 	ch := make(chan string, 1)
 
 	s.mu.Lock()
+	if s.PendingActions == nil {
+		s.PendingActions = make(map[string]chan string)
+	}
 	s.PendingActions[requestID] = ch
 	s.mu.Unlock()
 
@@ -53,22 +172,19 @@ func (s *SessionManager) DispatchAction(sessionID, action, target, value string)
 
 	msg, _ := json.Marshal(req)
 
-	if s.SendToBrowser != nil {
-		if err := s.SendToBrowser(sessionID, msg); err != nil {
-			s.mu.Lock()
-			delete(s.PendingActions, requestID)
-			s.mu.Unlock()
-			return "", err
-		}
-	} else {
-		return "", fmt.Errorf("no browser connection available")
+	if err := s.SendToBrowser(sessionID, msg); err != nil {
+		s.mu.Lock()
+		delete(s.PendingActions, requestID)
+		s.mu.Unlock()
+		return "", err
 	}
 
 	// Wait for response or timeout
 	select {
 	case res := <-ch:
+		logBrowserAction(sessionID, action, target, value, "executed")
 		return res, nil
-	case <-time.After(30 * time.Second):
+	case <-time.After(actionTimeout):
 		s.mu.Lock()
 		delete(s.PendingActions, requestID)
 		s.mu.Unlock()
