@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -213,8 +214,10 @@ type BrowserTool struct {
 func (t *BrowserTool) Name() string        { return t.NameDesc }
 func (t *BrowserTool) Description() string { return t.DescriptionDesc }
 func (t *BrowserTool) Call(ctx context.Context, input string) (string, error) {
-	// Simple parsing for tools that need target and value
-	// For simplicity, input is treated as Target. Complex tools might need JSON input.
+	if t.ActionType == "fill_input" && strings.Contains(input, "|") {
+		parts := strings.SplitN(input, "|", 2)
+		return GlobalSessionManager.DispatchAction(t.SessionID, t.ActionType, strings.TrimSpace(parts[0]), parts[1])
+	}
 	return GlobalSessionManager.DispatchAction(t.SessionID, t.ActionType, input, "")
 }
 
@@ -247,7 +250,7 @@ func CreateBrowserTools(sessionID string) []tools.Tool {
 		},
 		&BrowserTool{
 			NameDesc:        "fill_input",
-			DescriptionDesc: "Fills a text input. Pass {\"__arg1\": \"{\\\"id\\\":\\\"123\\\", \\\"value\\\":\\\"test\\\"}\"} as a JSON string inside __arg1.",
+			DescriptionDesc: "Fills a text input. Pass {\"__arg1\": \"123|hello\"} using <element_id>|<text_to_type>.",
 			SessionID:       sessionID,
 			ActionType:      "fill_input",
 		},
