@@ -25,3 +25,15 @@ func TestDeterministicEmbedding(t *testing.T) {
 		t.Fatalf("expected %d dimensions, got %d", embeddingDim, len(vec))
 	}
 }
+
+func TestComputeContentHash(t *testing.T) {
+	h1 := ComputeContentHash("  hello world  ")
+	h2 := ComputeContentHash("hello world")
+	h3 := ComputeContentHash("different text")
+	if h1 == "" || h1 != h2 {
+		t.Fatalf("expected trimmed inputs to produce matching non-empty hashes: %q vs %q", h1, h2)
+	}
+	if h1 == h3 {
+		t.Fatal("expected different inputs to produce different hashes")
+	}
+}

@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
@@ -13,6 +15,19 @@ import (
 )
 
 const embeddingDim = 768
+
+// TabDocument represents an extracted browser tab payload for batch RAG indexing.
+type TabDocument struct {
+	URL     string `json:"url" binding:"required"`
+	Title   string `json:"title"`
+	Content string `json:"content" binding:"required"`
+}
+
+// ComputeContentHash returns a SHA-256 hex digest for deduplicating unchanged page content.
+func ComputeContentHash(content string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(content)))
+	return hex.EncodeToString(sum[:])
+}
 
 // ChunkText splits text into overlapping character chunks for vector indexing.
 func ChunkText(text string, chunkSize, overlap int) []string {
@@ -85,26 +100,50 @@ func deterministicEmbedding(text string) []float32 {
 
 // RememberPage stores a webpage and its chunked embeddings in PostgreSQL (pgvector).
 func RememberPage(ctx context.Context, url, title, content string) (int, error) {
+	chunks, _, err := RememberPageForSession(ctx, "default_session", url, title, content)
+	return chunks, err
+}
+
+// RememberPageForSession indexes a webpage scoped to sessionID and skips re-embedding unchanged content.
+func RememberPageForSession(ctx context.Context, sessionID, url, title, content string) (int, bool, error) {
 	if db.PG == nil {
-		return 0, fmt.Errorf("postgres is not initialized")
+		return 0, false, fmt.Errorf("postgres is not initialized")
+	}
+	if sessionID == "" {
+		sessionID = "default_session"
+	}
+
+	hash := ComputeContentHash(content)
+	var existingHash string
+	err := db.PG.QueryRowContext(
+		ctx,
+		`SELECT content_hash FROM webpage_documents WHERE session_id = $1 AND url = $2`,
+		sessionID, url,
+	).Scan(&existingHash)
+	if err == nil && existingHash != "" && existingHash == hash {
+		return 0, true, nil
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return 0, false, fmt.Errorf("check existing webpage_documents: %w", err)
 	}
 
 	var docID int
-	err := db.PG.QueryRowContext(
+	err = db.PG.QueryRowContext(
 		ctx,
-		`INSERT INTO webpage_documents (url, title, content)
-		 VALUES ($1, $2, $3)
-		 ON CONFLICT (url) DO UPDATE SET title = EXCLUDED.title, content = EXCLUDED.content
+		`INSERT INTO webpage_documents (session_id, url, title, content, content_hash)
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (session_id, url) DO UPDATE
+		 SET title = EXCLUDED.title, content = EXCLUDED.content, content_hash = EXCLUDED.content_hash
 		 RETURNING id`,
-		url, title, content,
+		sessionID, url, title, content, hash,
 	).Scan(&docID)
 	if err != nil {
-		return 0, fmt.Errorf("upsert webpage_documents: %w", err)
+		return 0, false, fmt.Errorf("upsert webpage_documents: %w", err)
 	}
 
 	// Replace old embeddings when a URL is re-indexed.
 	if _, err := db.PG.ExecContext(ctx, `DELETE FROM embeddings WHERE document_id = $1`, docID); err != nil {
-		return 0, fmt.Errorf("clear old embeddings: %w", err)
+		return 0, false, fmt.Errorf("clear old embeddings: %w", err)
 	}
 
 	chunks := ChunkText(content, 1000, 150)
@@ -115,20 +154,48 @@ func RememberPage(ctx context.Context, url, title, content string) (int, error) 
 			`INSERT INTO embeddings (document_id, chunk_text, embedding) VALUES ($1, $2, $3)`,
 			docID, chunk, vec,
 		); err != nil {
-			return 0, fmt.Errorf("insert embedding: %w", err)
+			return 0, false, fmt.Errorf("insert embedding: %w", err)
 		}
 	}
 
-	return len(chunks), nil
+	return len(chunks), false, nil
+}
+
+// RememberTabsBatch indexes multiple open tabs for a session, skipping unchanged pages.
+func RememberTabsBatch(ctx context.Context, sessionID string, docs []TabDocument) (indexed int, skipped int, err error) {
+	for _, doc := range docs {
+		if strings.TrimSpace(doc.Content) == "" || strings.TrimSpace(doc.URL) == "" {
+			skipped++
+			continue
+		}
+		_, wasSkipped, remErr := RememberPageForSession(ctx, sessionID, doc.URL, doc.Title, doc.Content)
+		if remErr != nil {
+			return indexed, skipped, remErr
+		}
+		if wasSkipped {
+			skipped++
+		} else {
+			indexed++
+		}
+	}
+	return indexed, skipped, nil
 }
 
 // SearchRelevantPages retrieves top-k semantically similar chunks from pgvector.
 func SearchRelevantPages(ctx context.Context, query string, limit int) ([]string, error) {
+	return SearchRelevantPagesForSession(ctx, "default_session", query, limit)
+}
+
+// SearchRelevantPagesForSession retrieves top-k chunks scoped to sessionID (plus shared defaults).
+func SearchRelevantPagesForSession(ctx context.Context, sessionID, query string, limit int) ([]string, error) {
 	if db.PG == nil {
 		return nil, nil
 	}
 	if limit <= 0 {
 		limit = 3
+	}
+	if sessionID == "" {
+		sessionID = "default_session"
 	}
 
 	queryVec := pgvector.NewVector(embedText(ctx, query))
@@ -137,9 +204,10 @@ func SearchRelevantPages(ctx context.Context, query string, limit int) ([]string
 		`SELECT wd.url, COALESCE(wd.title, ''), e.chunk_text
 		 FROM embeddings e
 		 JOIN webpage_documents wd ON e.document_id = wd.id
-		 ORDER BY e.embedding <-> $1
-		 LIMIT $2`,
-		queryVec, limit,
+		 WHERE wd.session_id = $1 OR wd.session_id = 'default_session'
+		 ORDER BY e.embedding <-> $2
+		 LIMIT $3`,
+		sessionID, queryVec, limit,
 	)
 	if err != nil {
 		return nil, err

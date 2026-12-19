@@ -20,12 +20,16 @@ CREATE TABLE IF NOT EXISTS messages (
 -- Store visited webpages
 CREATE TABLE IF NOT EXISTS webpage_documents (
     id SERIAL PRIMARY KEY,
+    session_id VARCHAR(50) NOT NULL DEFAULT 'default_session',
     url TEXT NOT NULL,
     title TEXT,
     content TEXT NOT NULL,
+    content_hash VARCHAR(64) NOT NULL DEFAULT '',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(url)
+    UNIQUE(session_id, url)
 );
+
+CREATE INDEX IF NOT EXISTS idx_webpage_documents_session ON webpage_documents(session_id);
 
 -- Store embeddings for webpage chunks
 CREATE TABLE IF NOT EXISTS embeddings (

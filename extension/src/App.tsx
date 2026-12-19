@@ -4,7 +4,7 @@ import { useCopilotChat } from './hooks/useCopilotChat';
 declare const chrome: any;
 
 function App() {
-  const { messages, wsStatus, pendingApproval, addMessage, respondToApproval } = useCopilotChat();
+  const { messages, wsStatus, pendingApproval, isSyncingTabs, addMessage, respondToApproval, syncOpenTabs } = useCopilotChat();
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'ask' | 'act'>('ask');
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -67,8 +67,17 @@ function App() {
           </div>
         </div>
 
-        {/* Mode Toggle */}
-        <div className="flex bg-black/40 rounded-full p-1 border border-white/5">
+        {/* Mode Toggle & Sync Tabs */}
+        <div className="flex items-center gap-2">
+          <button
+            onClick={syncOpenTabs}
+            disabled={isSyncingTabs || wsStatus !== 'connected'}
+            title="Index all open tabs for Ask-mode RAG"
+            className="px-2.5 py-1 text-[11px] font-medium rounded-full bg-white/10 hover:bg-white/20 text-slate-200 border border-white/10 disabled:opacity-40 transition-colors"
+          >
+            {isSyncingTabs ? 'Syncing...' : 'Sync Tabs'}
+          </button>
+          <div className="flex bg-black/40 rounded-full p-1 border border-white/5">
           <button 
             onClick={() => setMode('ask')}
             className={`px-3 py-1 text-xs font-medium rounded-full transition-all ${mode === 'ask' ? 'bg-indigo-500 text-white shadow-md shadow-indigo-500/20' : 'text-slate-400 hover:text-white'}`}
@@ -81,6 +90,7 @@ function App() {
           >
             Act
           </button>
+          </div>
         </div>
       </div>
       

@@ -16,9 +16,15 @@ type ChatRequest struct {
 }
 
 type RememberRequest struct {
-	URL     string `json:"url" binding:"required"`
-	Title   string `json:"title"`
-	Content string `json:"content" binding:"required"`
+	SessionID string `json:"session_id"`
+	URL       string `json:"url" binding:"required"`
+	Title     string `json:"title"`
+	Content   string `json:"content" binding:"required"`
+}
+
+type RememberBatchRequest struct {
+	SessionID string              `json:"session_id"`
+	Tabs      []agent.TabDocument `json:"tabs" binding:"required"`
 }
 
 // HealthHandler returns API health status
@@ -75,11 +81,28 @@ func RememberHandler(c *gin.Context) {
 		return
 	}
 
-	chunksCount, err := agent.RememberPage(c.Request.Context(), req.URL, req.Title, req.Content)
+	chunksCount, _, err := agent.RememberPageForSession(c.Request.Context(), req.SessionID, req.URL, req.Title, req.Content)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"status": "remembered", "url": req.URL, "chunks": chunksCount})
+}
+
+// RememberBatchHandler indexes multiple open tabs into PostgreSQL (pgvector) for a session
+func RememberBatchHandler(c *gin.Context) {
+	var req RememberBatchRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	indexed, skipped, err := agent.RememberTabsBatch(c.Request.Context(), req.SessionID, req.Tabs)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": "synced", "indexed": indexed, "skipped": skipped})
 }
