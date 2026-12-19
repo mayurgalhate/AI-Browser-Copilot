@@ -171,10 +171,7 @@ func extractBearerOrAPIKey(r *http.Request) string {
 	return strings.TrimSpace(r.Header.Get("X-API-Key"))
 }
 
-func deriveClientID(r *http.Request, token string) string {
-	if cid := strings.TrimSpace(r.Header.Get("X-Client-ID")); cid != "" && validSessionIDRe.MatchString(cid) {
-		return cid
-	}
+func deriveClientID(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return "client_" + hex.EncodeToString(sum[:6])
 }
@@ -183,9 +180,6 @@ func deriveClientID(r *http.Request, token string) string {
 func AuthenticateRequest(cfg *config.Config, r *http.Request) (string, int, string) {
 	if cfg == nil || cfg.APIAuthToken == "" {
 		if cfg != nil && cfg.AppEnv == "development" {
-			if cid := strings.TrimSpace(r.Header.Get("X-Client-ID")); cid != "" && validSessionIDRe.MatchString(cid) {
-				return cid, http.StatusOK, ""
-			}
 			return "dev-local", http.StatusOK, ""
 		}
 		return "", http.StatusUnauthorized, "API_AUTH_TOKEN must be configured outside development mode"
@@ -195,7 +189,7 @@ func AuthenticateRequest(cfg *config.Config, r *http.Request) (string, int, stri
 	if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(cfg.APIAuthToken)) != 1 {
 		return "", http.StatusUnauthorized, "invalid or missing API token"
 	}
-	return deriveClientID(r, provided), http.StatusOK, ""
+	return deriveClientID(provided), http.StatusOK, ""
 }
 
 // AuthMiddleware enforces authentication on REST endpoints.

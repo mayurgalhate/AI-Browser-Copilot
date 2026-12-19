@@ -60,12 +60,13 @@ func TestAuthMiddleware_And_WSTicket(t *testing.T) {
 		t.Fatalf("expected 401 without token, got %d", wUnauth.Code)
 	}
 
-	// Valid token -> 200 with single-use ticket
+	// Valid token -> 200 with single-use ticket; X-Client-ID header is ignored (identity derived from token)
+	expectedClientID := deriveClientID("super-secret-token")
 	wOK := httptest.NewRecorder()
 	reqOK := httptest.NewRequest(http.MethodPost, "/auth/ws-ticket", bytes.NewBufferString(`{"session_id":"sess_1"}`))
 	reqOK.Header.Set("Content-Type", "application/json")
 	reqOK.Header.Set("Authorization", "Bearer super-secret-token")
-	reqOK.Header.Set("X-Client-ID", "ext_user_a")
+	reqOK.Header.Set("X-Client-ID", "spoofed_client")
 	rAuth.ServeHTTP(wOK, reqOK)
 	if wOK.Code != http.StatusOK {
 		t.Fatalf("expected 200 issuing ticket, got %d (%s)", wOK.Code, wOK.Body.String())
@@ -83,16 +84,44 @@ func TestAuthMiddleware_And_WSTicket(t *testing.T) {
 		t.Fatal("expected ticket consume for wrong session_id to fail")
 	}
 	// Note: wrong-session attempt also invalidated single-use ticket; issue a fresh one and verify single-use
-	t2, err := GlobalWSTickets.Issue("ext_user_a", "sess_1")
+	t2, err := GlobalWSTickets.Issue(expectedClientID, "sess_1")
 	if err != nil {
 		t.Fatalf("Issue failed: %v", err)
 	}
 	cid, ok := GlobalWSTickets.Consume(t2, "sess_1")
-	if !ok || cid != "ext_user_a" {
-		t.Fatalf("expected ticket consume to succeed for ext_user_a, got ok=%v cid=%q", ok, cid)
+	if !ok || cid != expectedClientID {
+		t.Fatalf("expected ticket consume to succeed for %q, got ok=%v cid=%q", expectedClientID, ok, cid)
 	}
 	if _, ok := GlobalWSTickets.Consume(t2, "sess_1"); ok {
 		t.Fatal("expected second consume of same ticket to fail")
+	}
+}
+
+func TestAuthenticateRequest_IgnoresSpoofedClientID(t *testing.T) {
+	cfg := &config.Config{AppEnv: "production", APIAuthToken: "shared-secret"}
+	r1 := httptest.NewRequest(http.MethodPost, "/chat", nil)
+	r1.Header.Set("Authorization", "Bearer shared-secret")
+	r1.Header.Set("X-Client-ID", "user_a")
+
+	r2 := httptest.NewRequest(http.MethodPost, "/chat", nil)
+	r2.Header.Set("Authorization", "Bearer shared-secret")
+	r2.Header.Set("X-Client-ID", "user_b")
+
+	cid1, s1, err1 := AuthenticateRequest(cfg, r1)
+	cid2, s2, err2 := AuthenticateRequest(cfg, r2)
+	if s1 != http.StatusOK || s2 != http.StatusOK || err1 != "" || err2 != "" {
+		t.Fatalf("unexpected auth errors: (%d,%q) (%d,%q)", s1, err1, s2, err2)
+	}
+	if cid1 != cid2 || cid1 == "user_a" || cid1 == "user_b" {
+		t.Fatalf("expected identical server-derived clientID ignoring X-Client-ID, got %q and %q", cid1, cid2)
+	}
+
+	devCfg := &config.Config{AppEnv: "development", APIAuthToken: ""}
+	devReq := httptest.NewRequest(http.MethodPost, "/chat", nil)
+	devReq.Header.Set("X-Client-ID", "spoofed_dev")
+	devCID, _, _ := AuthenticateRequest(devCfg, devReq)
+	if devCID != "dev-local" {
+		t.Fatalf("expected 'dev-local' in unauthenticated dev mode, got %q", devCID)
 	}
 }
 

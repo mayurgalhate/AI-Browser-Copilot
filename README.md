@@ -157,6 +157,8 @@ REDIS_URL=          # Redis session store address
 PORT=               # HTTP/WebSocket server port (default: 8080)
 ```
 
+> **Deployment scope:** The current architecture targets a **single trusted user** (shared `API_AUTH_TOKEN` identity) and a **single backend instance** (in-memory WebSocket connection registry, rate limiter, and session guard).
+
 ---
 
 ## Testing
