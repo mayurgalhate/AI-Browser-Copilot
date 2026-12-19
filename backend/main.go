@@ -53,14 +53,19 @@ func main() {
 	r := gin.Default()
 	srvHandler.RegisterRoutes(r)
 
+	port := config.AppConfig.Port
+	if port == "" {
+		port = "8080"
+	}
+
 	srv := &http.Server{
-		Addr:    ":8080",
+		Addr:    ":" + port,
 		Handler: r,
 	}
 
 	// Start Server
 	go func() {
-		slog.Info("Server starting on port 8080...")
+		slog.Info("Server starting...", "port", port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("ListenAndServe Error", "error", err)
 		}
@@ -72,11 +77,21 @@ func main() {
 	<-quit
 	slog.Info("Shutting down server...")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	if err := srv.Shutdown(ctx); err != nil {
 		slog.Error("Server forced to shutdown", "error", err)
+	}
+	if db.PG != nil {
+		if err := db.PG.Close(); err != nil {
+			slog.Error("Failed to close Postgres connection", "error", err)
+		}
+	}
+	if db.RDB != nil {
+		if err := db.RDB.Close(); err != nil {
+			slog.Error("Failed to close Redis connection", "error", err)
+		}
 	}
 
 	slog.Info("Server exiting")
