@@ -1,0 +1,142 @@
+package tools
+
+import (
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+)
+
+func TestCreateBrowserTools(t *testing.T) {
+	toolList := CreateBrowserTools("session-1")
+	if len(toolList) != 8 {
+		t.Fatalf("expected 8 browser tools, got %d", len(toolList))
+	}
+
+	expected := map[string]bool{
+		"navigate":         false,
+		"extract_content":  false,
+		"extract_elements": false,
+		"click_element":    false,
+		"fill_input":       false,
+		"scroll":           false,
+		"browser_history":  false,
+		"get_current_url":  false,
+	}
+
+	for _, tool := range toolList {
+		if _, ok := expected[tool.Name()]; !ok {
+			t.Errorf("unexpected tool name: %s", tool.Name())
+		}
+		if tool.Description() == "" {
+			t.Errorf("tool %s has empty description", tool.Name())
+		}
+		expected[tool.Name()] = true
+	}
+
+	for name, seen := range expected {
+		if !seen {
+			t.Errorf("missing expected tool: %s", name)
+		}
+	}
+}
+
+func TestSessionManager_DispatchAndResolve(t *testing.T) {
+	sm := &SessionManager{
+		PendingActions: make(map[string]chan string),
+	}
+
+	sm.SendToBrowser = func(sessionID string, msg []byte) error {
+		if sessionID != "sess-123" {
+			t.Errorf("expected sessionID sess-123, got %s", sessionID)
+		}
+		var req ActionRequest
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return err
+		}
+		if req.Action != "click" || req.Target != "42" {
+			t.Errorf("unexpected request payload: %+v", req)
+		}
+		go sm.ResolveAction(req.RequestID, "clicked element 42")
+		return nil
+	}
+
+	res, err := sm.DispatchAction("sess-123", "click", "42", "")
+	if err != nil {
+		t.Fatalf("DispatchAction returned unexpected error: %v", err)
+	}
+	if res != "clicked element 42" {
+		t.Fatalf("expected 'clicked element 42', got %q", res)
+	}
+
+	sm.mu.Lock()
+	remaining := len(sm.PendingActions)
+	sm.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected PendingActions to be cleaned up, found %d", remaining)
+	}
+}
+
+func TestSessionManager_NoBrowserConnection(t *testing.T) {
+	sm := &SessionManager{
+		PendingActions: make(map[string]chan string),
+	}
+
+	_, err := sm.DispatchAction("sess-123", "navigate", "https://example.com", "")
+	if err == nil {
+		t.Fatal("expected error when SendToBrowser is nil")
+	}
+}
+
+func TestSessionManager_SendErrorCleansUp(t *testing.T) {
+	sm := &SessionManager{
+		PendingActions: make(map[string]chan string),
+		SendToBrowser: func(sessionID string, msg []byte) error {
+			return errors.New("socket closed")
+		},
+	}
+
+	_, err := sm.DispatchAction("sess-123", "scroll", "down", "")
+	if err == nil {
+		t.Fatal("expected error when SendToBrowser fails")
+	}
+
+	sm.mu.Lock()
+	remaining := len(sm.PendingActions)
+	sm.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected PendingActions to be cleaned up on send error, found %d", remaining)
+	}
+}
+
+func TestSessionManager_ConcurrentDispatches(t *testing.T) {
+	sm := &SessionManager{
+		PendingActions: make(map[string]chan string),
+	}
+	sm.SendToBrowser = func(sessionID string, msg []byte) error {
+		var req ActionRequest
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return err
+		}
+		go sm.ResolveAction(req.RequestID, "ok:"+req.Target)
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			target := string(rune('a' + idx))
+			res, err := sm.DispatchAction("sess-concurrent", "click", target, "")
+			if err != nil {
+				t.Errorf("concurrent dispatch %d failed: %v", idx, err)
+				return
+			}
+			if res != "ok:"+target {
+				t.Errorf("expected %q, got %q", "ok:"+target, res)
+			}
+		}(i)
+	}
+	wg.Wait()
+}
