@@ -269,12 +269,28 @@ type BrowserTool struct {
 
 func (t *BrowserTool) Name() string        { return t.NameDesc }
 func (t *BrowserTool) Description() string { return t.DescriptionDesc }
+// normalizeToolInput unwraps {"__arg1": "..."} when a ReAct model echoes the OpenAI schema,
+// while preserving raw string inputs.
+func normalizeToolInput(input string) string {
+	trimmed := strings.TrimSpace(input)
+	if strings.HasPrefix(trimmed, "{") {
+		var wrapper struct {
+			Arg1 *string `json:"__arg1"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &wrapper); err == nil && wrapper.Arg1 != nil {
+			return *wrapper.Arg1
+		}
+	}
+	return input
+}
+
 func (t *BrowserTool) Call(ctx context.Context, input string) (string, error) {
-	if t.ActionType == "fill_input" && strings.Contains(input, "|") {
-		parts := strings.SplitN(input, "|", 2)
+	normalized := normalizeToolInput(input)
+	if t.ActionType == "fill_input" && strings.Contains(normalized, "|") {
+		parts := strings.SplitN(normalized, "|", 2)
 		return GlobalSessionManager.DispatchActionCtx(ctx, t.SessionID, t.ActionType, strings.TrimSpace(parts[0]), parts[1])
 	}
-	return GlobalSessionManager.DispatchActionCtx(ctx, t.SessionID, t.ActionType, input, "")
+	return GlobalSessionManager.DispatchActionCtx(ctx, t.SessionID, t.ActionType, normalized, "")
 }
 
 // CreateBrowserTools returns a list of tools for the LangChain agent

@@ -183,7 +183,6 @@ func WsHandler(c *gin.Context) {
 			go func(query string) {
 				defer GlobalSessionGuard.Release(sessionID)
 				res, err := agent.RunAgent(connCtx, sessionID, query)
-
 				client.mu.Lock()
 				defer client.mu.Unlock()
 
