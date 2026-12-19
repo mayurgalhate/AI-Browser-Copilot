@@ -53,6 +53,7 @@ type SessionManager struct {
 	mu               sync.Mutex
 	PendingActions   map[string]chan string
 	PendingApprovals map[string]chan bool
+	RequestOwners    map[string]string
 	RequireApproval  bool
 	SendToBrowser    func(sessionID string, msg []byte) error
 }
@@ -60,6 +61,7 @@ type SessionManager struct {
 var GlobalSessionManager = &SessionManager{
 	PendingActions:   make(map[string]chan string),
 	PendingApprovals: make(map[string]chan bool),
+	RequestOwners:    make(map[string]string),
 	RequireApproval:  true,
 }
 
@@ -85,6 +87,10 @@ func logBrowserAction(sessionID, action, target, value, status string) {
 }
 
 func (s *SessionManager) RequestApproval(sessionID, action, target, value string) (bool, error) {
+	return s.RequestApprovalCtx(context.Background(), sessionID, action, target, value)
+}
+
+func (s *SessionManager) RequestApprovalCtx(ctx context.Context, sessionID, action, target, value string) (bool, error) {
 	if s.SendToBrowser == nil {
 		return false, fmt.Errorf("no browser connection available")
 	}
@@ -96,7 +102,11 @@ func (s *SessionManager) RequestApproval(sessionID, action, target, value string
 	if s.PendingApprovals == nil {
 		s.PendingApprovals = make(map[string]chan bool)
 	}
+	if s.RequestOwners == nil {
+		s.RequestOwners = make(map[string]string)
+	}
 	s.PendingApprovals[requestID] = ch
+	s.RequestOwners[requestID] = sessionID
 	s.mu.Unlock()
 
 	msg, _ := json.Marshal(ApprovalRequest{
@@ -110,41 +120,66 @@ func (s *SessionManager) RequestApproval(sessionID, action, target, value string
 	if err := s.SendToBrowser(sessionID, msg); err != nil {
 		s.mu.Lock()
 		delete(s.PendingApprovals, requestID)
+		delete(s.RequestOwners, requestID)
 		s.mu.Unlock()
 		return false, err
 	}
 
+	timer := time.NewTimer(approvalTimeout)
+	defer timer.Stop()
+
 	select {
 	case approved := <-ch:
 		return approved, nil
-	case <-time.After(approvalTimeout):
+	case <-ctx.Done():
 		s.mu.Lock()
 		delete(s.PendingApprovals, requestID)
+		delete(s.RequestOwners, requestID)
+		s.mu.Unlock()
+		return false, ctx.Err()
+	case <-timer.C:
+		s.mu.Lock()
+		delete(s.PendingApprovals, requestID)
+		delete(s.RequestOwners, requestID)
 		s.mu.Unlock()
 		return false, fmt.Errorf("timeout waiting for user approval")
 	}
 }
 
-func (s *SessionManager) ResolveApproval(requestID string, approved bool) {
+func (s *SessionManager) ResolveApproval(sessionID, requestID string, approved bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if owner, hasOwner := s.RequestOwners[requestID]; hasOwner && owner != sessionID {
+		return false
+	}
 	if ch, ok := s.PendingApprovals[requestID]; ok {
 		ch <- approved
 		delete(s.PendingApprovals, requestID)
+		delete(s.RequestOwners, requestID)
+		return true
 	}
+	return false
 }
 
 func (s *SessionManager) DispatchAction(sessionID, action, target, value string) (string, error) {
+	return s.DispatchActionCtx(context.Background(), sessionID, action, target, value)
+}
+
+func (s *SessionManager) DispatchActionCtx(ctx context.Context, sessionID, action, target, value string) (string, error) {
 	if s.SendToBrowser == nil {
 		return "", fmt.Errorf("no browser connection available")
 	}
 
 	if s.RequireApproval && RequiresApproval(action) {
 		logBrowserAction(sessionID, action, target, value, "pending")
-		approved, err := s.RequestApproval(sessionID, action, target, value)
+		approved, err := s.RequestApprovalCtx(ctx, sessionID, action, target, value)
 		if err != nil {
-			logBrowserAction(sessionID, action, target, value, "timeout")
+			status := "timeout"
+			if ctx.Err() != nil {
+				status = "cancelled"
+			}
+			logBrowserAction(sessionID, action, target, value, status)
 			return "", err
 		}
 		if !approved {
@@ -161,7 +196,11 @@ func (s *SessionManager) DispatchAction(sessionID, action, target, value string)
 	if s.PendingActions == nil {
 		s.PendingActions = make(map[string]chan string)
 	}
+	if s.RequestOwners == nil {
+		s.RequestOwners = make(map[string]string)
+	}
 	s.PendingActions[requestID] = ch
+	s.RequestOwners[requestID] = sessionID
 	s.mu.Unlock()
 
 	req := ActionRequest{
@@ -176,31 +215,48 @@ func (s *SessionManager) DispatchAction(sessionID, action, target, value string)
 	if err := s.SendToBrowser(sessionID, msg); err != nil {
 		s.mu.Lock()
 		delete(s.PendingActions, requestID)
+		delete(s.RequestOwners, requestID)
 		s.mu.Unlock()
 		return "", err
 	}
 
-	// Wait for response or timeout
+	// Wait for response, context cancellation, or timeout
+	timer := time.NewTimer(actionTimeout)
+	defer timer.Stop()
+
 	select {
 	case res := <-ch:
 		logBrowserAction(sessionID, action, target, value, "executed")
 		return res, nil
-	case <-time.After(actionTimeout):
+	case <-ctx.Done():
 		s.mu.Lock()
 		delete(s.PendingActions, requestID)
+		delete(s.RequestOwners, requestID)
+		s.mu.Unlock()
+		return "", ctx.Err()
+	case <-timer.C:
+		s.mu.Lock()
+		delete(s.PendingActions, requestID)
+		delete(s.RequestOwners, requestID)
 		s.mu.Unlock()
 		return "", fmt.Errorf("timeout waiting for browser response")
 	}
 }
 
-func (s *SessionManager) ResolveAction(requestID, result string) {
+func (s *SessionManager) ResolveAction(sessionID, requestID, result string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if owner, hasOwner := s.RequestOwners[requestID]; hasOwner && owner != sessionID {
+		return false
+	}
 	if ch, ok := s.PendingActions[requestID]; ok {
 		ch <- result
 		delete(s.PendingActions, requestID)
+		delete(s.RequestOwners, requestID)
+		return true
 	}
+	return false
 }
 
 // BrowserTool is a generic tool that sends an action to the browser
@@ -216,9 +272,9 @@ func (t *BrowserTool) Description() string { return t.DescriptionDesc }
 func (t *BrowserTool) Call(ctx context.Context, input string) (string, error) {
 	if t.ActionType == "fill_input" && strings.Contains(input, "|") {
 		parts := strings.SplitN(input, "|", 2)
-		return GlobalSessionManager.DispatchAction(t.SessionID, t.ActionType, strings.TrimSpace(parts[0]), parts[1])
+		return GlobalSessionManager.DispatchActionCtx(ctx, t.SessionID, t.ActionType, strings.TrimSpace(parts[0]), parts[1])
 	}
-	return GlobalSessionManager.DispatchAction(t.SessionID, t.ActionType, input, "")
+	return GlobalSessionManager.DispatchActionCtx(ctx, t.SessionID, t.ActionType, input, "")
 }
 
 // CreateBrowserTools returns a list of tools for the LangChain agent
