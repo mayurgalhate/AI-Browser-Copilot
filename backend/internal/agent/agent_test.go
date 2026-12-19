@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"browser-copilot-backend/internal/config"
@@ -11,7 +12,7 @@ import (
 func TestNewGroqLLM(t *testing.T) {
 	// Load test environment if available
 	_ = godotenv.Load("../../.env")
-	
+
 	// Load the config explicitly since the test bypasses main.go
 	config.LoadConfig()
 
@@ -29,16 +30,22 @@ func TestNewGroqLLM(t *testing.T) {
 }
 
 func TestAgentInitialization(t *testing.T) {
-	_ = godotenv.Load("../../.env")
-	config.LoadConfig()
-
-	if config.AppConfig.GroqAPIKey == "" {
-		t.Skip("Skipping test: GROQ_API_KEY is not set")
+	if os.Getenv("RUN_LIVE_LLM_TESTS") != "1" {
+		t.Skip("Skipping live integration test: set RUN_LIVE_LLM_TESTS=1 to run")
 	}
 
-	// Just a simple ping to ensure the chain doesn't immediately panic or fail on setup
-	_, err := RunAgent(context.Background(), "test-session-123", "[ASK MODE] Hello")
+	_ = godotenv.Load("../../../.env")
+	config.LoadConfig()
+
+	if config.AppConfig.LLMAPIKey == "" && config.AppConfig.LLMProvider != "ollama" {
+		t.Skip("Skipping live integration test: LLM API key is not set")
+	}
+
+	res, err := RunAgent(context.Background(), "test-session-live", "[ASK MODE] Reply with the single word: ok")
 	if err != nil {
-		t.Logf("Agent failed (expected if API limits hit or WS disconnected): %v", err)
+		t.Fatalf("Live agent call failed: %v", err)
+	}
+	if res == "" {
+		t.Fatal("Expected non-empty response from live agent")
 	}
 }

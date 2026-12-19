@@ -118,6 +118,9 @@ func (s *SessionManager) RequestApprovalCtx(ctx context.Context, sessionID, acti
 		return false, err
 	}
 
+	timer := time.NewTimer(approvalTimeout)
+	defer timer.Stop()
+
 	select {
 	case approved := <-ch:
 		return approved, nil
@@ -126,7 +129,7 @@ func (s *SessionManager) RequestApprovalCtx(ctx context.Context, sessionID, acti
 		delete(s.PendingApprovals, requestID)
 		s.mu.Unlock()
 		return false, ctx.Err()
-	case <-time.After(approvalTimeout):
+	case <-timer.C:
 		s.mu.Lock()
 		delete(s.PendingApprovals, requestID)
 		s.mu.Unlock()
@@ -198,6 +201,9 @@ func (s *SessionManager) DispatchActionCtx(ctx context.Context, sessionID, actio
 	}
 
 	// Wait for response, context cancellation, or timeout
+	timer := time.NewTimer(actionTimeout)
+	defer timer.Stop()
+
 	select {
 	case res := <-ch:
 		logBrowserAction(sessionID, action, target, value, "executed")
@@ -207,7 +213,7 @@ func (s *SessionManager) DispatchActionCtx(ctx context.Context, sessionID, actio
 		delete(s.PendingActions, requestID)
 		s.mu.Unlock()
 		return "", ctx.Err()
-	case <-time.After(actionTimeout):
+	case <-timer.C:
 		s.mu.Lock()
 		delete(s.PendingActions, requestID)
 		s.mu.Unlock()
