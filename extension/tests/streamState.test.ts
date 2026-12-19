@@ -27,6 +27,7 @@ describe('applyStreamEvent', () => {
 
     const errMsgs = applyStreamEvent([], { type: 'stream_error', request_id: 'req_3', error: 'rate limit' });
     expect(errMsgs).toHaveLength(1);
-    expect(errMsgs[0]).toMatchObject({ sender: 'system', text: '⚠️ Error: rate limit' });
+    expect(errMsgs[0].sender).toBe('system');
+    expect(errMsgs[0].text).toContain('Rate limit reached');
   });
 });
