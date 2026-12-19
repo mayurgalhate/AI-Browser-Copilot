@@ -49,7 +49,7 @@ function App() {
   };
 
   return (
-    <div className="flex flex-col h-screen w-full font-sans select-none overflow-hidden text-slate-200">
+    <div className="flex flex-col h-screen w-full font-sans overflow-hidden text-slate-200">
       
       {/* Header */}
       <div className="flex items-center justify-between p-4 border-b border-white/10 bg-white/5 backdrop-blur-md">
@@ -85,7 +85,7 @@ function App() {
       </div>
       
       {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div className="flex-1 overflow-y-auto p-4 space-y-4 select-text">
         {messages.length === 0 && (
           <div className="h-full flex flex-col items-center justify-center text-center opacity-50 space-y-3">
             <div className="w-16 h-16 rounded-full bg-white/5 flex items-center justify-center mb-2">
@@ -102,7 +102,7 @@ function App() {
           if (isSystem) {
             return (
               <div key={msg.id} className="flex justify-center my-2">
-                <span className="text-[11px] font-mono tracking-wider text-slate-500 bg-black/30 px-3 py-1 rounded-full border border-white/5">
+                <span className="max-w-[90%] break-words text-[11px] font-mono tracking-wider text-slate-400 bg-black/30 px-3 py-1.5 rounded-xl border border-white/5 select-text">
                   {msg.text}
                 </span>
               </div>
