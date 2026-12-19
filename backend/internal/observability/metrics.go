@@ -17,6 +17,10 @@ type Metrics struct {
 	llmRequests            atomic.Int64
 	llmErrors              atomic.Int64
 	llmLatencyMsTotal      atomic.Int64
+	llmTTFTMsTotal         atomic.Int64
+	llmTTFTCount           atomic.Int64
+	llmStreamingFallbacks  atomic.Int64
+	llmStreamErrors        atomic.Int64
 	llmTokensReported      atomic.Int64
 	llmTokensUnavailable   atomic.Int64
 	llmPromptTokensTotal   atomic.Int64
@@ -55,6 +59,28 @@ func (m *Metrics) RecordLLMCall(duration time.Duration, err error, usage *TokenU
 	m.llmTotalTokens.Add(usage.TotalTokens)
 }
 
+func (m *Metrics) RecordTTFT(duration time.Duration) {
+	if m == nil {
+		return
+	}
+	m.llmTTFTMsTotal.Add(duration.Milliseconds())
+	m.llmTTFTCount.Add(1)
+}
+
+func (m *Metrics) RecordStreamingFallback() {
+	if m == nil {
+		return
+	}
+	m.llmStreamingFallbacks.Add(1)
+}
+
+func (m *Metrics) RecordStreamError() {
+	if m == nil {
+		return
+	}
+	m.llmStreamErrors.Add(1)
+}
+
 func (m *Metrics) RecordRAGQuery(duration time.Duration, err error) {
 	if m == nil {
 		return
@@ -83,10 +109,14 @@ func (m *Metrics) RecordAPIError(category string) {
 
 type MetricsSnapshot struct {
 	LLM struct {
-		Requests          int64   `json:"requests_total"`
-		Errors            int64   `json:"errors_total"`
-		AvgLatencyMs      float64 `json:"avg_latency_ms"`
-		TokensReported    int64   `json:"token_usage_reported_calls"`
+		Requests           int64   `json:"requests_total"`
+		Errors             int64   `json:"errors_total"`
+		AvgLatencyMs       float64 `json:"avg_latency_ms"`
+		AvgTTFTMs          float64 `json:"avg_ttft_ms"`
+		TTFTCount          int64   `json:"ttft_samples"`
+		StreamingFallbacks int64   `json:"streaming_fallback_calls"`
+		StreamErrors       int64   `json:"stream_errors_total"`
+		TokensReported     int64   `json:"token_usage_reported_calls"`
 		TokensUnavailable int64   `json:"token_usage_unavailable_calls"`
 		PromptTokens      int64   `json:"prompt_tokens_total"`
 		CompletionTokens  int64   `json:"completion_tokens_total"`
@@ -116,6 +146,13 @@ func (m *Metrics) Snapshot() MetricsSnapshot {
 	if llmReqs > 0 {
 		snap.LLM.AvgLatencyMs = float64(m.llmLatencyMsTotal.Load()) / float64(llmReqs)
 	}
+	ttftCount := m.llmTTFTCount.Load()
+	snap.LLM.TTFTCount = ttftCount
+	if ttftCount > 0 {
+		snap.LLM.AvgTTFTMs = float64(m.llmTTFTMsTotal.Load()) / float64(ttftCount)
+	}
+	snap.LLM.StreamingFallbacks = m.llmStreamingFallbacks.Load()
+	snap.LLM.StreamErrors = m.llmStreamErrors.Load()
 	snap.LLM.TokensReported = m.llmTokensReported.Load()
 	snap.LLM.TokensUnavailable = m.llmTokensUnavailable.Load()
 	snap.LLM.PromptTokens = m.llmPromptTokensTotal.Load()
