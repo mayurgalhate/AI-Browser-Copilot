@@ -1,18 +1,65 @@
+import { createSessionManager } from './session';
+
 // Tells TypeScript about the global 'chrome' variable
 declare const chrome: any;
 
+const API_BASE = 'http://localhost:8080';
+const WS_BASE = 'ws://localhost:8080';
+const API_TOKEN_KEY = 'copilot_api_token';
+
+const sessionMgr = createSessionManager({
+  get: (keys) => chrome.storage.local.get(keys),
+  set: (items) => chrome.storage.local.set(items),
+});
+
 let ws: WebSocket | null = null;
-const sessionID = "session_" + Date.now();
 
 // Setup side panel behavior
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error);
 
-function connectWebSocket() {
+async function getStoredApiToken(): Promise<string> {
+  try {
+    const res = await chrome.storage.local.get([API_TOKEN_KEY]);
+    return typeof res?.[API_TOKEN_KEY] === 'string' ? res[API_TOKEN_KEY] : '';
+  } catch {
+    return '';
+  }
+}
+
+async function fetchWsTicket(token: string, sessionID: string): Promise<string> {
+  if (!token) return '';
+  const resp = await fetch(`${API_BASE}/auth/ws-ticket`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ session_id: sessionID }),
+  });
+  if (!resp.ok) {
+    throw new Error(`WS ticket request failed: ${resp.status}`);
+  }
+  const data = await resp.json();
+  return data.ticket || '';
+}
+
+async function connectWebSocket() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
 
-  ws = new WebSocket(`ws://localhost:8080/ws?session_id=${sessionID}`);
+  try {
+    const sessionID = await sessionMgr.getOrCreateSessionID();
+    const token = await getStoredApiToken();
+    const ticket = await fetchWsTicket(token, sessionID);
+    const ticketParam = ticket ? `&ticket=${encodeURIComponent(ticket)}` : '';
+
+    ws = new WebSocket(`${WS_BASE}/ws?session_id=${encodeURIComponent(sessionID)}${ticketParam}`);
+  } catch (err) {
+    console.error('Failed to initialize WS connection:', err);
+    setTimeout(connectWebSocket, 3000);
+    return;
+  }
 
   ws.onopen = () => {
     console.log("🟢 WS Connected to Go Backend");
@@ -170,9 +217,16 @@ async function syncOpenTabs(sendResponse: (resp: any) => void) {
       return;
     }
 
-    const resp = await fetch("http://localhost:8080/remember/batch", {
+    const sessionID = await sessionMgr.getOrCreateSessionID();
+    const token = await getStoredApiToken();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const resp = await fetch(`${API_BASE}/remember/batch`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ session_id: sessionID, tabs: extracted })
     });
 

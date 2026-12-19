@@ -64,10 +64,13 @@ flowchart LR
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/health` | `GET` | Returns backend service health status. |
+| `/health` | `GET` | Liveness probe (`200 OK` when the server process is up). |
+| `/ready` | `GET` | Readiness probe (`200 OK` when PostgreSQL & Redis respond within 2s, else `503`). |
+| `/auth/ws-ticket` | `POST` | Issues a short-lived, single-use WebSocket ticket bound to `session_id` and client identity. |
 | `/ws` | `GET` | Persistent WebSocket endpoint for real-time agent execution and browser tool RPC. |
 | `/chat` | `POST` | REST endpoint for agent inference (`session_id`, `message`, `mode`). |
 | `/remember` | `POST` | Chunks and indexes a webpage (`url`, `title`, `content`) into PostgreSQL (`pgvector`). |
+| `/remember/batch` | `POST` | Batch-indexes open browser tabs for a session with `content_hash` deduplication. |
 | `/history/:session_id` | `DELETE` | Clears Redis conversation history for a session. |
 
 ---
@@ -145,10 +148,16 @@ LLM_MODEL=        # Optional model override
 LLM_BASE_URL=     # Optional custom OpenAI-compatible base URL
 GROQ_API_KEY=     # Groq API key (backward-compatible default)
 GROQ_MODEL=       # Groq model ID (default: openai/gpt-oss-120b)
-DB_URL=           # PostgreSQL + pgvector connection string
-REDIS_URL=        # Redis session store address
-PORT=             # HTTP/WebSocket server port (default: 8080)
+APP_ENV=development # Set to production to require API_AUTH_TOKEN & explicit ALLOWED_ORIGINS
+API_AUTH_TOKEN=     # Required in production (Bearer / X-API-Key)
+ALLOWED_ORIGINS=    # Comma-separated trusted origins (defaults to localhost & chrome-extension://* in development)
+RATE_LIMIT_RPM=60   # Per-client request rate limit per minute
+DB_URL=             # PostgreSQL + pgvector connection string
+REDIS_URL=          # Redis session store address
+PORT=               # HTTP/WebSocket server port (default: 8080)
 ```
+
+> **Deployment scope:** The current architecture targets a **single trusted user** (shared `API_AUTH_TOKEN` identity) and a **single backend instance** (in-memory WebSocket connection registry, rate limiter, and session guard).
 
 ---
 

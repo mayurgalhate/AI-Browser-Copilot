@@ -3,12 +3,18 @@ package config
 import (
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
+	AppEnv         string
+	APIAuthToken   string
+	AllowedOrigins []string
+	RateLimitRPM   int
+
 	LLMProvider string
 	LLMAPIKey   string
 	LLMBaseURL  string
@@ -30,21 +36,26 @@ func LoadConfig() {
 	_ = godotenv.Load() // Ignore error if .env doesn't exist (e.g. in prod)
 
 	provider := strings.ToLower(strings.TrimSpace(getEnvOrDefault("LLM_PROVIDER", "groq")))
+	appEnv := strings.ToLower(strings.TrimSpace(getEnvOrDefault("APP_ENV", "development")))
 	groqKey := os.Getenv("GROQ_API_KEY")
 	groqURL := getEnvOrDefault("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
 	groqModel := getEnvOrDefault("GROQ_MODEL", "openai/gpt-oss-120b")
 
 	AppConfig = &Config{
-		LLMProvider: provider,
-		LLMAPIKey:   resolveAPIKey(provider, groqKey),
-		LLMBaseURL:  resolveBaseURL(provider, groqURL),
-		LLMModel:    resolveModel(provider, groqModel),
-		GroqAPIKey:  groqKey,
-		GroqBaseURL: groqURL,
-		GroqModel:   groqModel,
-		DBURL:       getEnvOrDefault("DB_URL", "postgres://user:password@localhost:5432/copilot?sslmode=disable"),
-		RedisURL:    getEnvOrDefault("REDIS_URL", "localhost:6379"),
-		Port:        getEnvOrDefault("PORT", "8080"),
+		AppEnv:         appEnv,
+		APIAuthToken:   strings.TrimSpace(os.Getenv("API_AUTH_TOKEN")),
+		AllowedOrigins: parseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"), appEnv),
+		RateLimitRPM:   parseIntEnv("RATE_LIMIT_RPM", 60),
+		LLMProvider:    provider,
+		LLMAPIKey:      resolveAPIKey(provider, groqKey),
+		LLMBaseURL:     resolveBaseURL(provider, groqURL),
+		LLMModel:       resolveModel(provider, groqModel),
+		GroqAPIKey:     groqKey,
+		GroqBaseURL:    groqURL,
+		GroqModel:      groqModel,
+		DBURL:          getEnvOrDefault("DB_URL", "postgres://user:password@localhost:5432/copilot?sslmode=disable"),
+		RedisURL:       getEnvOrDefault("REDIS_URL", "localhost:6379"),
+		Port:           getEnvOrDefault("PORT", "8080"),
 	}
 
 	if AppConfig.LLMAPIKey == "" && AppConfig.LLMProvider != "ollama" {
@@ -122,4 +133,29 @@ func getEnvOrDefault(key, fallback string) string {
 		return val
 	}
 	return fallback
+}
+
+func parseIntEnv(key string, fallback int) int {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(val)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	return n
+}
+
+func parseAllowedOrigins(raw, appEnv string) []string {
+	var origins []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			origins = append(origins, trimmed)
+		}
+	}
+	if len(origins) == 0 && appEnv == "development" {
+		return []string{"chrome-extension://*", "http://localhost:*", "http://127.0.0.1:*"}
+	}
+	return origins
 }

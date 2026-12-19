@@ -28,17 +28,30 @@ func main() {
 	db.InitPostgres()
 	db.InitRedis()
 
+	// Configure Rate Limiter
+	api.GlobalRateLimiter = api.NewRateLimiter(config.AppConfig.RateLimitRPM, 15)
+
 	// Setup Gin Router
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
 
-	// Register Routes
+	// Liveness & Readiness Probes
 	r.GET("/health", api.HealthHandler)
+	r.GET("/ready", api.ReadyHandler)
+
+	// WebSocket (validates origin, WS ticket or dev mode, and session ownership)
 	r.GET("/ws", api.WsHandler)
-	r.POST("/chat", api.ChatHandler)
-	r.POST("/remember", api.RememberHandler)
-	r.POST("/remember/batch", api.RememberBatchHandler)
-	r.DELETE("/history/:session_id", api.HistoryClearHandler)
+
+	// Authenticated & Rate-Limited REST Endpoints
+	protected := r.Group("/")
+	protected.Use(api.AuthMiddleware(config.AppConfig), api.RateLimitMiddleware(api.GlobalRateLimiter))
+	{
+		protected.POST("/auth/ws-ticket", api.WSTicketHandler)
+		protected.POST("/chat", api.ChatHandler)
+		protected.POST("/remember", api.RememberHandler)
+		protected.POST("/remember/batch", api.RememberBatchHandler)
+		protected.DELETE("/history/:session_id", api.HistoryClearHandler)
+	}
 
 	srv := &http.Server{
 		Addr:    ":8080",
