@@ -124,7 +124,7 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 	executor := agents.NewExecutor(
 		fnAgent,
 		agents.WithMemory(mem),
-		agents.WithMaxIterations(5),
+		agents.WithMaxIterations(10),
 	)
 
 	res, err := chains.Run(ctx, executor, augmentedQuery, chains.WithMaxTokens(2048))
