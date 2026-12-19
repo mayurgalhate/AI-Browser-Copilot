@@ -66,6 +66,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `/health` | `GET` | Liveness probe (`200 OK` when the server process is up). |
 | `/ready` | `GET` | Readiness probe (`200 OK` when PostgreSQL & Redis respond within 2s, else `503`). |
+| `/metrics` | `GET` | Protected process metrics (LLM latency/tokens, RAG latency, bounded API error counts). |
 | `/auth/ws-ticket` | `POST` | Issues a short-lived, single-use WebSocket ticket bound to `session_id` and client identity. |
 | `/ws` | `GET` | Persistent WebSocket endpoint for real-time agent execution and browser tool RPC. |
 | `/chat` | `POST` | REST endpoint for agent inference (`session_id`, `message`, `mode`). |
@@ -153,7 +154,11 @@ API_AUTH_TOKEN=     # Required in production (Bearer / X-API-Key)
 ALLOWED_ORIGINS=    # Comma-separated trusted origins (defaults to localhost & chrome-extension://* in development)
 RATE_LIMIT_RPM=60   # Per-client request rate limit per minute
 DB_URL=             # PostgreSQL + pgvector connection string
+DB_MAX_OPEN_CONNS=25   # Configurable starting point (not benchmark-derived)
+DB_MAX_IDLE_CONNS=10   # Clamped to DB_MAX_OPEN_CONNS
+DB_CONN_MAX_LIFETIME=5m
 REDIS_URL=          # Redis session store address
+REDIS_POOL_SIZE=25     # Configurable starting point (not benchmark-derived)
 PORT=               # HTTP/WebSocket server port (default: 8080)
 ```
 
