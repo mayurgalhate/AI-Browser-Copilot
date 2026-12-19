@@ -117,7 +117,7 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 		return "", err
 	}
 
-	res, err := chains.Run(ctx, executor, augmentedQuery)
+	res, err := chains.Run(ctx, executor, augmentedQuery, chains.WithMaxTokens(2048))
 	if err == nil && res != "" {
 		saveSessionTurn(ctx, sessionID, query, res)
 	}
