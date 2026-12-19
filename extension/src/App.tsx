@@ -229,7 +229,13 @@ function App() {
                   ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-tr-sm border border-blue-500/50 whitespace-pre-wrap' 
                   : 'bg-white/10 text-slate-100 rounded-tl-sm border border-white/10 backdrop-blur-sm'
               }`}>
-                {isUser ? msg.text : <MarkdownMessage content={msg.text} />}
+                {isUser ? (
+                  msg.text
+                ) : msg.text ? (
+                  <MarkdownMessage content={msg.text} />
+                ) : (
+                  <span className="text-slate-400 italic animate-pulse">Thinking...</span>
+                )}
               </div>
             </div>
           );

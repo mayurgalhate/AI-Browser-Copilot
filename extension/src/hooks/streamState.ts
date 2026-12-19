@@ -30,10 +30,10 @@ export function applyStreamEvent(prev: ChatMessage[], ev: StreamEventPayload): C
     case 'stream_end': {
       const finalText = ev.text ?? '';
       if (idx === -1) {
-        return [...prev, { id, sender: 'ai', text: finalText }];
+        return [...prev, { id, sender: 'ai', text: finalText || 'Done.' }];
       }
       const next = [...prev];
-      next[idx] = { ...next[idx], text: finalText || next[idx].text };
+      next[idx] = { ...next[idx], text: finalText || next[idx].text || 'Done.' };
       return next;
     }
     case 'stream_cancelled': {

@@ -10,6 +10,7 @@ const sessionMgr = createSessionManager({
 });
 
 let ws: WebSocket | null = null;
+let connectPromise: Promise<void> | null = null;
 
 // Setup side panel behavior
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error);
@@ -35,65 +36,82 @@ async function fetchWsTicket(apiBase: string, token: string, sessionID: string):
   return data.ticket || '';
 }
 
-async function connectWebSocket() {
+function connectWebSocket(): Promise<void> {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-    return;
+    return Promise.resolve();
+  }
+  if (connectPromise) {
+    return connectPromise;
   }
 
-  try {
-    const sessionID = await sessionMgr.getOrCreateSessionID();
-    const cfg = await getConfig();
-    const ticket = await fetchWsTicket(cfg.apiBase, cfg.apiToken, sessionID);
-    const ticketParam = ticket ? `&ticket=${encodeURIComponent(ticket)}` : '';
-
-    ws = new WebSocket(`${cfg.wsBase}/ws?session_id=${encodeURIComponent(sessionID)}${ticketParam}`);
-  } catch (err) {
-    console.error('Failed to initialize WS connection:', err);
-    setTimeout(connectWebSocket, 3000);
-    return;
-  }
-
-  ws.onopen = () => {
-    console.log("🟢 WS Connected to Go Backend");
-    chrome.runtime.sendMessage({ type: "WS_STATUS", status: "connected" }).catch(() => {});
-  };
-
-  ws.onmessage = async (event) => {
+  connectPromise = (async () => {
     try {
-      const data = JSON.parse(event.data);
-      if (data.type === "approval_request" && data.request_id) {
-        chrome.runtime.sendMessage({ type: "APPROVAL_REQUEST", approval: data }).catch(() => {});
-        return;
-      }
-      if (
-        data.type === "stream_start" ||
-        data.type === "stream_delta" ||
-        data.type === "stream_end" ||
-        data.type === "stream_cancelled" ||
-        data.type === "stream_error"
-      ) {
-        chrome.runtime.sendMessage({ type: "STREAM_EVENT", event: data }).catch(() => {});
-        return;
-      }
-      if (data.request_id && data.action) {
-        handleToolAction(data);
-        return;
-      }
-    } catch (e) {
-      // It's a plain chat message from the AI
-      chrome.runtime.sendMessage({ type: "AI_MESSAGE", text: event.data }).catch(() => {});
+      const sessionID = await sessionMgr.getOrCreateSessionID();
+      const cfg = await getConfig();
+      const ticket = await fetchWsTicket(cfg.apiBase, cfg.apiToken, sessionID);
+      const ticketParam = ticket ? `&ticket=${encodeURIComponent(ticket)}` : '';
+
+      ws = new WebSocket(`${cfg.wsBase}/ws?session_id=${encodeURIComponent(sessionID)}${ticketParam}`);
+    } catch (err) {
+      console.error('Failed to initialize WS connection:', err);
+      setTimeout(() => {
+        void connectWebSocket();
+      }, 3000);
+      return;
     }
-  };
 
-  ws.onclose = () => {
-    console.log("🔴 WS Disconnected, reconnecting...");
-    chrome.runtime.sendMessage({ type: "WS_STATUS", status: "disconnected" }).catch(() => {});
-    setTimeout(connectWebSocket, 3000);
-  };
+    const socket = ws;
+    socket.onopen = () => {
+      console.log("🟢 WS Connected to Go Backend");
+      chrome.runtime.sendMessage({ type: "WS_STATUS", status: "connected" }).catch(() => {});
+    };
 
-  ws.onerror = (err: any) => {
-    console.error("WS Error:", err);
-  };
+    socket.onmessage = async (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.type === "approval_request" && data.request_id) {
+          chrome.runtime.sendMessage({ type: "APPROVAL_REQUEST", approval: data }).catch(() => {});
+          return;
+        }
+        if (
+          data.type === "stream_start" ||
+          data.type === "stream_delta" ||
+          data.type === "stream_end" ||
+          data.type === "stream_cancelled" ||
+          data.type === "stream_error"
+        ) {
+          chrome.runtime.sendMessage({ type: "STREAM_EVENT", event: data }).catch(() => {});
+          return;
+        }
+        if (data.request_id && data.action) {
+          handleToolAction(data);
+          return;
+        }
+      } catch (e) {
+        // It's a plain chat message from the AI
+        chrome.runtime.sendMessage({ type: "AI_MESSAGE", text: event.data }).catch(() => {});
+      }
+    };
+
+    socket.onclose = () => {
+      if (ws === socket) {
+        ws = null;
+      }
+      console.log("🔴 WS Disconnected, reconnecting...");
+      chrome.runtime.sendMessage({ type: "WS_STATUS", status: "disconnected" }).catch(() => {});
+      setTimeout(() => {
+        void connectWebSocket();
+      }, 3000);
+    };
+
+    socket.onerror = (err: any) => {
+      console.error("WS Error:", err);
+    };
+  })().finally(() => {
+    connectPromise = null;
+  });
+
+  return connectPromise;
 }
 
 async function handleToolAction(data: any) {
