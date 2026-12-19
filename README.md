@@ -1,6 +1,7 @@
 # AI Browser Copilot
 > An autonomous Chrome Extension agent that leverages LangChainGo to execute browser actions and answer questions in real-time.
 
+[![License](https://img.shields.io/badge/license-MIT-blue)](#)
 
 ## 🚀 What It Does
 The modern web is too dynamic for basic LLM chat interfaces that lack context. **AI Browser Copilot** solves this by granting a Llama-3.3 agent deterministic control over your browser via a React Chrome Extension. This enables true autonomous task execution (clicking, scrolling, form-filling) and context-aware Q&A directly on your active tab, drastically accelerating web research and workflow automation.
@@ -63,10 +64,10 @@ AI-Browser-Copilot/
 │   │   ├── db/             # PostgreSQL & Redis connection logic
 │   │   └── tools/          # 8 custom browser tool definitions
 │   ├── migrations/         # SQL schema evolution scripts
-│   ├── docker-compose.yml
+│   ├── Dockerfile
 │   ├── Makefile
 │   └── main.go
-│
+├── docker-compose.yml
 └── extension/
     ├── src/
     │   ├── background/     # Persistent Service Worker (WebSocket Client)
@@ -92,7 +93,7 @@ The Go backend exposes the following endpoints:
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/health` | `GET` | Checks active connections to PostgreSQL and Redis. |
+| `/health` | `GET` | Returns backend service health status. |
 | `/ws` | `GET` | Opens a persistent WebSocket connection for real-time agent streaming. |
 | `/chat` | `POST` | Stateless REST fallback for LLM inference. |
 | `/history/:id` | `DELETE` | Clears Redis conversation state for a given session. `:id` = unique session UUID. |
@@ -102,7 +103,7 @@ The Go backend exposes the following endpoints:
 cd backend
 make test
 ```
-**What's covered:** Currently covers agent initialization, environment validation, and LLM provider connectivity ensuring the core LangChainGo pipeline boots successfully.
+**What's covered:** Unit tests for the async `SessionManager` RPC dispatcher (concurrency, cleanup, and error paths), HTTP API handlers (`/health`, `/chat`), and LangChainGo/Groq initialization.
 
 
 ## 🏗 Architecture
