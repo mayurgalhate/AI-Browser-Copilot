@@ -57,7 +57,7 @@ func TestSessionManager_DispatchAndResolve(t *testing.T) {
 		if req.Action != "click" || req.Target != "42" {
 			t.Errorf("unexpected request payload: %+v", req)
 		}
-		go sm.ResolveAction(req.RequestID, "clicked element 42")
+		go sm.ResolveAction("sess-123", req.RequestID, "clicked element 42")
 		return nil
 	}
 
@@ -118,7 +118,7 @@ func TestSessionManager_ConcurrentDispatches(t *testing.T) {
 		if err := json.Unmarshal(msg, &req); err != nil {
 			return err
 		}
-		go sm.ResolveAction(req.RequestID, "ok:"+req.Target)
+		go sm.ResolveAction("sess-concurrent", req.RequestID, "ok:"+req.Target)
 		return nil
 	}
 
@@ -160,12 +160,12 @@ func TestSessionManager_ApprovalApprovedAndRejected(t *testing.T) {
 	sm.SendToBrowser = func(sessionID string, msg []byte) error {
 		var appr ApprovalRequest
 		if err := json.Unmarshal(msg, &appr); err == nil && appr.Type == "approval_request" {
-			go sm.ResolveApproval(appr.RequestID, true)
+			go sm.ResolveApproval("sess-1", appr.RequestID, true)
 			return nil
 		}
 		var req ActionRequest
 		if err := json.Unmarshal(msg, &req); err == nil && req.RequestID != "" {
-			go sm.ResolveAction(req.RequestID, "clicked after approval")
+			go sm.ResolveAction("sess-1", req.RequestID, "clicked after approval")
 			return nil
 		}
 		return nil
@@ -189,7 +189,7 @@ func TestSessionManager_ApprovalApprovedAndRejected(t *testing.T) {
 	sm2.SendToBrowser = func(sessionID string, msg []byte) error {
 		var appr ApprovalRequest
 		if err := json.Unmarshal(msg, &appr); err == nil && appr.Type == "approval_request" {
-			go sm2.ResolveApproval(appr.RequestID, false)
+			go sm2.ResolveApproval("sess-1", appr.RequestID, false)
 			return nil
 		}
 		actionDispatched = true
@@ -205,5 +205,43 @@ func TestSessionManager_ApprovalApprovedAndRejected(t *testing.T) {
 	}
 	if actionDispatched {
 		t.Fatal("expected rejected action NOT to be dispatched to browser")
+	}
+}
+
+func TestSessionManager_CrossSessionResolveRejected(t *testing.T) {
+	sm := &SessionManager{
+		PendingActions:   make(map[string]chan string),
+		PendingApprovals: make(map[string]chan bool),
+		RequestOwners:    make(map[string]string),
+		RequireApproval:  true,
+	}
+	sm.SendToBrowser = func(_ string, msg []byte) error {
+		var appr ApprovalRequest
+		if err := json.Unmarshal(msg, &appr); err == nil && appr.Type == "approval_request" {
+			// Attacker session tries to approve sess-victim's request
+			if sm.ResolveApproval("sess-attacker", appr.RequestID, true) {
+				t.Error("expected cross-session ResolveApproval to be rejected")
+			}
+			// Legitimate owner resolves it
+			go sm.ResolveApproval("sess-victim", appr.RequestID, true)
+			return nil
+		}
+		var req ActionRequest
+		if err := json.Unmarshal(msg, &req); err == nil && req.RequestID != "" {
+			if sm.ResolveAction("sess-attacker", req.RequestID, "spoofed") {
+				t.Error("expected cross-session ResolveAction to be rejected")
+			}
+			go sm.ResolveAction("sess-victim", req.RequestID, "legit-ok")
+			return nil
+		}
+		return nil
+	}
+
+	res, err := sm.DispatchAction("sess-victim", "click", "btn-1", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res != "legit-ok" {
+		t.Fatalf("expected 'legit-ok', got %q", res)
 	}
 }
