@@ -98,4 +98,31 @@ func TestRAG_PostgresAtomicityAndConcurrency(t *testing.T) {
 	if embCount != 1 {
 		t.Fatalf("expected exactly 1 embedding after concurrent updates, got %d", embCount)
 	}
+
+	// 5. Concurrent first-time indexing of a brand-new URL
+	firstTimeURL := "https://example.com/it-rag-first-time"
+	var wg2 sync.WaitGroup
+	errs2 := make(chan error, 6)
+	for i := 0; i < 6; i++ {
+		wg2.Add(1)
+		go func(idx int) {
+			defer wg2.Done()
+			_, _, e := svc.RememberPage(ctx, sessionID, firstTimeURL, "FirstTime", "shared identical first-time content")
+			if e != nil {
+				errs2 <- e
+			}
+		}(i)
+	}
+	wg2.Wait()
+	close(errs2)
+	for e := range errs2 {
+		t.Fatalf("concurrent first-time RememberPage failed: %v", e)
+	}
+
+	if err := pg.QueryRow(`SELECT COUNT(*) FROM embeddings e JOIN webpage_documents wd ON e.document_id = wd.id WHERE wd.session_id = $1 AND wd.url = $2`, sessionID, firstTimeURL).Scan(&embCount); err != nil {
+		t.Fatalf("count embeddings after concurrent first-time insert failed: %v", err)
+	}
+	if embCount != 1 {
+		t.Fatalf("expected 1 embedding after concurrent first-time indexing, got %d", embCount)
+	}
 }
