@@ -10,6 +10,8 @@ const streamTotal = new Trend('ws_stream_total_ms', true);
 const cancelLatency = new Trend('ws_cancel_ms', true);
 const completedStreams = new Counter('completed_streams');
 const cancelledStreams = new Counter('cancelled_streams');
+const handshakeErrors = new Rate('ws_handshake_errors');
+const streamErrors = new Rate('stream_errors');
 const unexpectedErrors = new Rate('unexpected_errors');
 
 export const options = {
@@ -81,5 +83,9 @@ export default function () {
   });
 
   const connOK = check(res, { 'ws 101': (r) => r && r.status === 101 });
+  handshakeErrors.add(!connOK);
+  if (connOK) {
+    streamErrors.add(!ok);
+  }
   unexpectedErrors.add(!(connOK && ok));
 }
