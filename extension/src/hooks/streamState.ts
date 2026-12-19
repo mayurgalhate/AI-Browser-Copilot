@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../types/messages';
+import { formatFriendlyError } from '../utils/formatError';
 
 export interface StreamEventPayload {
   type: 'stream_start' | 'stream_delta' | 'stream_end' | 'stream_cancelled' | 'stream_error';
@@ -49,7 +50,7 @@ export function applyStreamEvent(prev: ChatMessage[], ev: StreamEventPayload): C
       return next;
     }
     case 'stream_error': {
-      const errText = `⚠️ Error: ${ev.error || 'Unknown error'}`;
+      const errText = formatFriendlyError(ev.error);
       if (idx === -1) {
         return [...prev, { id, sender: 'system', text: errText }];
       }

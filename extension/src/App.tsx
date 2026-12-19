@@ -1,6 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import { useCopilotChat } from './hooks/useCopilotChat';
 import { loadBackendConfig, saveBackendConfig } from './config/backendConfig';
+import { MarkdownMessage } from './components/MarkdownMessage';
+import { formatFriendlyError } from './utils/formatError';
 
 declare const chrome: any;
 
@@ -82,7 +84,11 @@ function App() {
           }
           if (!response || !response.success) {
             clearActiveRequest(requestID);
-            addMessage({ id: `err_${requestID}`, sender: 'system', text: '⚠️ Connection Error: ' + (response?.error || 'Unknown') });
+            addMessage({
+              id: `err_${requestID}`,
+              sender: 'system',
+              text: formatFriendlyError(response?.error || 'Connection error')
+            });
           }
         });
       } catch (e) {
@@ -218,12 +224,12 @@ function App() {
                   <span className="text-[10px]">AI</span>
                 </div>
               )}
-              <div className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed shadow-sm ${
+              <div className={`min-w-0 max-w-[85%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed shadow-sm ${
                 isUser 
-                  ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-tr-sm border border-blue-500/50' 
-                  : 'bg-white/10 text-slate-100 rounded-tl-sm border border-white/10 backdrop-blur-sm whitespace-pre-wrap'
+                  ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-tr-sm border border-blue-500/50 whitespace-pre-wrap' 
+                  : 'bg-white/10 text-slate-100 rounded-tl-sm border border-white/10 backdrop-blur-sm'
               }`}>
-                {msg.text}
+                {isUser ? msg.text : <MarkdownMessage content={msg.text} />}
               </div>
             </div>
           );

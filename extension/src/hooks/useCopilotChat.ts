@@ -11,6 +11,8 @@ export function useCopilotChat() {
   const [isSyncingTabs, setIsSyncingTabs] = useState(false);
   const [activeRequestID, setActiveRequestID] = useState<string | null>(null);
   const activeRequestRef = useRef<string | null>(null);
+  const wsStatusRef = useRef<'connected' | 'disconnected' | 'connecting'>('connecting');
+  const respondedApprovalsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     try {
@@ -20,6 +22,7 @@ export function useCopilotChat() {
           return;
         }
         if (response && response.status) {
+          wsStatusRef.current = response.status;
           setWsStatus(response.status);
         }
       });
@@ -29,12 +32,12 @@ export function useCopilotChat() {
 
     const messageListener = (message: any) => {
       if (message.type === "WS_STATUS") {
-        setWsStatus((prevStatus) => {
-          if (message.status === 'connected' && prevStatus !== 'connected') {
-            setMessages((prev) => [...prev, { id: `sys_conn_${Date.now()}`, sender: 'system', text: '⚡ Connected to AI Brain' }]);
-          }
-          return message.status;
-        });
+        const prevStatus = wsStatusRef.current;
+        wsStatusRef.current = message.status;
+        setWsStatus(message.status);
+        if (message.status === 'connected' && prevStatus !== 'connected') {
+          setMessages((prev) => [...prev, { id: `sys_conn_${Date.now()}`, sender: 'system', text: '⚡ Connected to AI Brain' }]);
+        }
         if (message.status === 'disconnected') {
           activeRequestRef.current = null;
           setActiveRequestID(null);
@@ -51,7 +54,10 @@ export function useCopilotChat() {
           }
         }
       } else if (message.type === "APPROVAL_REQUEST") {
-        setPendingApproval(message.approval);
+        const req = message.approval as ApprovalRequest | undefined;
+        if (req?.request_id && !respondedApprovalsRef.current.has(req.request_id)) {
+          setPendingApproval(req);
+        }
       }
     };
 
@@ -84,6 +90,13 @@ export function useCopilotChat() {
   const respondToApproval = (approved: boolean) => {
     if (!pendingApproval) return;
     const req = pendingApproval;
+    if (req.request_id && respondedApprovalsRef.current.has(req.request_id)) {
+      setPendingApproval(null);
+      return;
+    }
+    if (req.request_id) {
+      respondedApprovalsRef.current.add(req.request_id);
+    }
     setPendingApproval(null);
 
     chrome.runtime.sendMessage({
@@ -92,14 +105,18 @@ export function useCopilotChat() {
       approved
     });
 
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `appr_${Date.now()}`,
-        sender: 'system',
-        text: `${approved ? '✅ Approved' : '❌ Rejected'} action: ${req.action}${req.target ? ` (${req.target})` : ''}`
-      }
-    ]);
+    const msgId = `appr_${req.request_id || Date.now()}`;
+    setMessages((prev) => {
+      if (prev.some((m) => m.id === msgId)) return prev;
+      return [
+        ...prev,
+        {
+          id: msgId,
+          sender: 'system',
+          text: `${approved ? '✅ Approved' : '❌ Rejected'} action: ${req.action}${req.target ? ` (${req.target})` : ''}`
+        }
+      ];
+    });
   };
 
   const syncOpenTabs = () => {
