@@ -23,6 +23,18 @@ func InitPostgres() {
 		os.Exit(1)
 	}
 
+	if config.AppConfig != nil {
+		if config.AppConfig.DBMaxOpenConns > 0 {
+			PG.SetMaxOpenConns(config.AppConfig.DBMaxOpenConns)
+		}
+		if config.AppConfig.DBMaxIdleConns > 0 {
+			PG.SetMaxIdleConns(config.AppConfig.DBMaxIdleConns)
+		}
+		if config.AppConfig.DBConnMaxLifetime > 0 {
+			PG.SetConnMaxLifetime(config.AppConfig.DBConnMaxLifetime)
+		}
+	}
+
 	if err = PG.Ping(); err != nil {
 		slog.Error("Failed to ping Postgres", "error", err)
 		os.Exit(1)

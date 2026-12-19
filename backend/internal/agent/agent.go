@@ -3,16 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"browser-copilot-backend/internal/config"
 	"browser-copilot-backend/internal/db"
 	brtools "browser-copilot-backend/internal/tools"
 	"github.com/tmc/langchaingo/agents"
-	"github.com/tmc/langchaingo/chains"
 	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/llms/openai"
 	"github.com/tmc/langchaingo/memory"
@@ -99,49 +96,12 @@ func saveSessionTurn(ctx context.Context, sessionID, userMsg, aiMsg string) {
 
 // RunAgent executes a query using the configured LLM provider and browser tools.
 func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
-	return RunAgentStream(ctx, sessionID, query, nil)
+	return NewService(config.AppConfig, db.PG, db.RDB, brtools.GlobalSessionManager, nil).RunAgent(ctx, sessionID, query)
 }
 
 // RunAgentStream executes a query and optionally streams output chunks via onChunk.
 func RunAgentStream(ctx context.Context, sessionID, query string, onChunk func(string)) (string, error) {
-	llm, caps, err := NewLLM(ctx, config.AppConfig)
-	if err != nil {
-		return "", err
-	}
-
-	browserTools := brtools.CreateBrowserTools(sessionID)
-	mem := loadSessionMemory(ctx, sessionID)
-
-	augmentedQuery := query
-	if strings.HasPrefix(query, "[ASK MODE]") {
-		if ragDocs, ragErr := SearchRelevantPagesForSession(ctx, sessionID, strings.TrimPrefix(query, "[ASK MODE]"), 3); ragErr == nil && len(ragDocs) > 0 {
-			augmentedQuery = fmt.Sprintf("%s\n\n[Relevant Browsing History Context]:\n%s", query, strings.Join(ragDocs, "\n---\n"))
-		}
-	} else if strings.HasPrefix(query, "[ACT MODE]") {
-		augmentedQuery = fmt.Sprintf(
-			"%s\n\n[Instruction: You are in ACT MODE. Never fabricate search results or URLs. Use the browser tools (extract_elements, fill_input, click_element, navigate, scroll) to act on the real page.]",
-			query,
-		)
-	}
-
-	executor, err := buildExecutor(llm, caps, browserTools, mem)
-	if err != nil {
-		return "", err
-	}
-
-	callOpts := []chains.ChainCallOption{chains.WithMaxTokens(2048)}
-	if onChunk != nil && caps.SupportsStreaming {
-		callOpts = append(callOpts, chains.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
-			onChunk(string(chunk))
-			return nil
-		}))
-	}
-
-	res, err := chains.Run(ctx, executor, augmentedQuery, callOpts...)
-	if err == nil && res != "" {
-		saveSessionTurn(ctx, sessionID, query, res)
-	}
-	return res, err
+	return NewService(config.AppConfig, db.PG, db.RDB, brtools.GlobalSessionManager, nil).RunAgentStream(ctx, sessionID, query, onChunk)
 }
 
 func buildExecutor(llm llms.Model, caps ProviderCapabilities, browserTools []lctools.Tool, mem *memory.ConversationBuffer) (*agents.Executor, error) {

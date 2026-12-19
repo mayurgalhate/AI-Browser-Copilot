@@ -13,9 +13,14 @@ var RDB *redis.Client
 
 func InitRedis() {
 	redisURL := config.AppConfig.RedisURL
+	poolSize := config.AppConfig.RedisPoolSize
+	if poolSize <= 0 {
+		poolSize = 25
+	}
 
 	RDB = redis.NewClient(&redis.Options{
-		Addr: redisURL,
+		Addr:     redisURL,
+		PoolSize: poolSize,
 	})
 
 	if _, err := RDB.Ping(context.Background()).Result(); err != nil {

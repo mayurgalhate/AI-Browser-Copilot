@@ -106,7 +106,11 @@ func RememberPage(ctx context.Context, url, title, content string) (int, error) 
 
 // RememberPageForSession indexes a webpage scoped to sessionID and skips re-embedding unchanged content.
 func RememberPageForSession(ctx context.Context, sessionID, url, title, content string) (int, bool, error) {
-	if db.PG == nil {
+	return rememberPageTx(ctx, db.PG, sessionID, url, title, content)
+}
+
+func rememberPageTx(ctx context.Context, pg *sql.DB, sessionID, url, title, content string) (int, bool, error) {
+	if pg == nil {
 		return 0, false, fmt.Errorf("postgres is not initialized")
 	}
 	if sessionID == "" {
@@ -114,61 +118,97 @@ func RememberPageForSession(ctx context.Context, sessionID, url, title, content 
 	}
 
 	hash := ComputeContentHash(content)
-	var existingHash string
-	err := db.PG.QueryRowContext(
-		ctx,
-		`SELECT content_hash FROM webpage_documents WHERE session_id = $1 AND url = $2`,
-		sessionID, url,
-	).Scan(&existingHash)
-	if err == nil && existingHash != "" && existingHash == hash {
-		return 0, true, nil
+	chunks := ChunkText(content, 1000, 150)
+
+	// Precompute embeddings before opening the DB transaction to avoid holding locks during network calls.
+	vectors := make([]pgvector.Vector, len(chunks))
+	for i, chunk := range chunks {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		vectors[i] = pgvector.NewVector(embedText(ctx, chunk))
 	}
-	if err != nil && err != sql.ErrNoRows {
-		return 0, false, fmt.Errorf("check existing webpage_documents: %w", err)
+
+	tx, err := pg.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, false, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Ensure row exists without overwriting existing content_hash before row lock.
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO webpage_documents (session_id, url, title, content, content_hash)
+		 VALUES ($1, $2, $3, '', '')
+		 ON CONFLICT (session_id, url) DO NOTHING`,
+		sessionID, url, title,
+	); err != nil {
+		return 0, false, fmt.Errorf("ensure webpage_documents row: %w", err)
 	}
 
 	var docID int
-	err = db.PG.QueryRowContext(
+	var existingHash string
+	if err := tx.QueryRowContext(
 		ctx,
-		`INSERT INTO webpage_documents (session_id, url, title, content, content_hash)
-		 VALUES ($1, $2, $3, $4, $5)
-		 ON CONFLICT (session_id, url) DO UPDATE
-		 SET title = EXCLUDED.title, content = EXCLUDED.content, content_hash = EXCLUDED.content_hash
-		 RETURNING id`,
-		sessionID, url, title, content, hash,
-	).Scan(&docID)
-	if err != nil {
-		return 0, false, fmt.Errorf("upsert webpage_documents: %w", err)
+		`SELECT id, content_hash FROM webpage_documents WHERE session_id = $1 AND url = $2 FOR UPDATE`,
+		sessionID, url,
+	).Scan(&docID, &existingHash); err != nil {
+		return 0, false, fmt.Errorf("lock webpage_documents row: %w", err)
 	}
 
-	// Replace old embeddings when a URL is re-indexed.
-	if _, err := db.PG.ExecContext(ctx, `DELETE FROM embeddings WHERE document_id = $1`, docID); err != nil {
+	// Recheck deduplication inside the transaction under row lock.
+	if existingHash != "" && existingHash == hash {
+		if err := tx.Commit(); err != nil {
+			return 0, false, fmt.Errorf("commit deduplicated tx: %w", err)
+		}
+		return 0, true, nil
+	}
+
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE webpage_documents SET title = $1, content = $2, content_hash = $3 WHERE id = $4`,
+		title, content, hash, docID,
+	); err != nil {
+		return 0, false, fmt.Errorf("update webpage_documents: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM embeddings WHERE document_id = $1`, docID); err != nil {
 		return 0, false, fmt.Errorf("clear old embeddings: %w", err)
 	}
 
-	chunks := ChunkText(content, 1000, 150)
-	for _, chunk := range chunks {
-		vec := pgvector.NewVector(embedText(ctx, chunk))
-		if _, err := db.PG.ExecContext(
-			ctx,
-			`INSERT INTO embeddings (document_id, chunk_text, embedding) VALUES ($1, $2, $3)`,
-			docID, chunk, vec,
-		); err != nil {
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO embeddings (document_id, chunk_text, embedding) VALUES ($1, $2, $3)`)
+	if err != nil {
+		return 0, false, fmt.Errorf("prepare embedding insert: %w", err)
+	}
+	defer stmt.Close()
+
+	for i, chunk := range chunks {
+		if _, err := stmt.ExecContext(ctx, docID, chunk, vectors[i]); err != nil {
 			return 0, false, fmt.Errorf("insert embedding: %w", err)
 		}
 	}
 
+	if err := tx.Commit(); err != nil {
+		return 0, false, fmt.Errorf("commit rag tx: %w", err)
+	}
 	return len(chunks), false, nil
 }
 
 // RememberTabsBatch indexes multiple open tabs for a session, skipping unchanged pages.
 func RememberTabsBatch(ctx context.Context, sessionID string, docs []TabDocument) (indexed int, skipped int, err error) {
+	return rememberTabsBatchDB(ctx, db.PG, sessionID, docs)
+}
+
+func rememberTabsBatchDB(ctx context.Context, pg *sql.DB, sessionID string, docs []TabDocument) (indexed int, skipped int, err error) {
 	for _, doc := range docs {
+		if err := ctx.Err(); err != nil {
+			return indexed, skipped, err
+		}
 		if strings.TrimSpace(doc.Content) == "" || strings.TrimSpace(doc.URL) == "" {
 			skipped++
 			continue
 		}
-		_, wasSkipped, remErr := RememberPageForSession(ctx, sessionID, doc.URL, doc.Title, doc.Content)
+		_, wasSkipped, remErr := rememberPageTx(ctx, pg, sessionID, doc.URL, doc.Title, doc.Content)
 		if remErr != nil {
 			return indexed, skipped, remErr
 		}
@@ -188,7 +228,11 @@ func SearchRelevantPages(ctx context.Context, query string, limit int) ([]string
 
 // SearchRelevantPagesForSession retrieves top-k chunks scoped to sessionID (plus shared defaults).
 func SearchRelevantPagesForSession(ctx context.Context, sessionID, query string, limit int) ([]string, error) {
-	if db.PG == nil {
+	return searchRelevantPagesDB(ctx, db.PG, sessionID, query, limit)
+}
+
+func searchRelevantPagesDB(ctx context.Context, pg *sql.DB, sessionID, query string, limit int) ([]string, error) {
+	if pg == nil {
 		return nil, nil
 	}
 	if limit <= 0 {
@@ -199,7 +243,7 @@ func SearchRelevantPagesForSession(ctx context.Context, sessionID, query string,
 	}
 
 	queryVec := pgvector.NewVector(embedText(ctx, query))
-	rows, err := db.PG.QueryContext(
+	rows, err := pg.QueryContext(
 		ctx,
 		`SELECT wd.url, COALESCE(wd.title, ''), e.chunk_text
 		 FROM embeddings e

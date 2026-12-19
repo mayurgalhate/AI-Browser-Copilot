@@ -11,9 +11,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"browser-copilot-backend/internal/agent"
 	"browser-copilot-backend/internal/api"
 	"browser-copilot-backend/internal/config"
 	"browser-copilot-backend/internal/db"
+	"browser-copilot-backend/internal/observability"
+	brtools "browser-copilot-backend/internal/tools"
 )
 
 func main() {
@@ -28,30 +31,27 @@ func main() {
 	db.InitPostgres()
 	db.InitRedis()
 
-	// Configure Rate Limiter
-	api.GlobalRateLimiter = api.NewRateLimiter(config.AppConfig.RateLimitRPM, 15)
+	// Wire dependencies via Composition Root
+	metrics := observability.NewMetrics()
+	toolsMgr := brtools.NewSessionManager(db.PG, true)
+	agentSvc := agent.NewService(config.AppConfig, db.PG, db.RDB, toolsMgr, metrics)
+	srvHandler := api.NewServer(
+		config.AppConfig,
+		agentSvc,
+		db.PG,
+		db.RDB,
+		toolsMgr,
+		api.NewSessionOwnershipStore(),
+		api.NewWSTicketStore(),
+		api.NewSessionGuard(),
+		api.NewRateLimiter(config.AppConfig.RateLimitRPM, 15),
+		metrics,
+	)
 
 	// Setup Gin Router
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
-
-	// Liveness & Readiness Probes
-	r.GET("/health", api.HealthHandler)
-	r.GET("/ready", api.ReadyHandler)
-
-	// WebSocket (validates origin, WS ticket or dev mode, and session ownership)
-	r.GET("/ws", api.WsHandler)
-
-	// Authenticated & Rate-Limited REST Endpoints
-	protected := r.Group("/")
-	protected.Use(api.AuthMiddleware(config.AppConfig), api.RateLimitMiddleware(api.GlobalRateLimiter))
-	{
-		protected.POST("/auth/ws-ticket", api.WSTicketHandler)
-		protected.POST("/chat", api.ChatHandler)
-		protected.POST("/remember", api.RememberHandler)
-		protected.POST("/remember/batch", api.RememberBatchHandler)
-		protected.DELETE("/history/:session_id", api.HistoryClearHandler)
-	}
+	srvHandler.RegisterRoutes(r)
 
 	srv := &http.Server{
 		Addr:    ":8080",

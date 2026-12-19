@@ -73,3 +73,25 @@ func TestLoadConfig_PrecedenceAndProviderDefaults(t *testing.T) {
 		t.Fatalf("expected GOOGLE_API_KEY fallback, got %q", AppConfig.LLMAPIKey)
 	}
 }
+
+func TestLoadConfig_PoolDefaultsAndValidation(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("DB_MAX_OPEN_CONNS", "")
+	t.Setenv("DB_MAX_IDLE_CONNS", "")
+	t.Setenv("DB_CONN_MAX_LIFETIME", "")
+	t.Setenv("REDIS_POOL_SIZE", "")
+
+	LoadConfig()
+	if AppConfig.DBMaxOpenConns != 25 || AppConfig.DBMaxIdleConns != 10 || AppConfig.RedisPoolSize != 25 {
+		t.Fatalf("unexpected default pool settings: %+v", AppConfig)
+	}
+
+	// Idle conns must be clamped to max open conns
+	t.Setenv("DB_MAX_OPEN_CONNS", "5")
+	t.Setenv("DB_MAX_IDLE_CONNS", "20")
+	t.Setenv("DB_CONN_MAX_LIFETIME", "invalid")
+	LoadConfig()
+	if AppConfig.DBMaxOpenConns != 5 || AppConfig.DBMaxIdleConns != 5 {
+		t.Fatalf("expected DBMaxIdleConns clamped to 5, got open=%d idle=%d", AppConfig.DBMaxOpenConns, AppConfig.DBMaxIdleConns)
+	}
+}
