@@ -104,18 +104,28 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 		if ragDocs, ragErr := SearchRelevantPagesForSession(ctx, sessionID, strings.TrimPrefix(query, "[ASK MODE]"), 3); ragErr == nil && len(ragDocs) > 0 {
 			augmentedQuery = fmt.Sprintf("%s\n\n[Relevant Browsing History Context]:\n%s", query, strings.Join(ragDocs, "\n---\n"))
 		}
+	} else if strings.HasPrefix(query, "[ACT MODE]") {
+		augmentedQuery = fmt.Sprintf(
+			"%s\n\n[Instruction: You are in ACT MODE. Never fabricate search results or URLs. Use the browser tools (extract_elements, fill_input, click_element, navigate, scroll) to act on the real page.]",
+			query,
+		)
 	}
 
-	executor, err := agents.Initialize(
+	fnAgent := agents.NewOpenAIFunctionsAgent(
 		llm,
 		browserTools,
-		agents.ConversationalReactDescription,
-		agents.WithMemory(mem),
-		agents.WithMaxIterations(5),
+		agents.NewOpenAIOption().WithSystemMessage(
+			"You are AI Browser Copilot inside a Chrome extension. "+
+				"NEVER claim you navigated, clicked, filled an input, or searched unless you actually called the corresponding browser tool and observed its result. "+
+				"In [ACT MODE], you MUST use tools: call extract_elements first to get element IDs, then fill_input and click_element (or navigate directly to a search URL when appropriate). "+
+				"In [ASK MODE], use extract_content to read the active tab or answer using the provided browsing history context.",
+		),
 	)
-	if err != nil {
-		return "", err
-	}
+	executor := agents.NewExecutor(
+		fnAgent,
+		agents.WithMemory(mem),
+		agents.WithMaxIterations(10),
+	)
 
 	res, err := chains.Run(ctx, executor, augmentedQuery, chains.WithMaxTokens(2048))
 	if err == nil && res != "" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -213,8 +214,10 @@ type BrowserTool struct {
 func (t *BrowserTool) Name() string        { return t.NameDesc }
 func (t *BrowserTool) Description() string { return t.DescriptionDesc }
 func (t *BrowserTool) Call(ctx context.Context, input string) (string, error) {
-	// Simple parsing for tools that need target and value
-	// For simplicity, input is treated as Target. Complex tools might need JSON input.
+	if t.ActionType == "fill_input" && strings.Contains(input, "|") {
+		parts := strings.SplitN(input, "|", 2)
+		return GlobalSessionManager.DispatchAction(t.SessionID, t.ActionType, strings.TrimSpace(parts[0]), parts[1])
+	}
 	return GlobalSessionManager.DispatchAction(t.SessionID, t.ActionType, input, "")
 }
 
@@ -223,49 +226,49 @@ func CreateBrowserTools(sessionID string) []tools.Tool {
 	return []tools.Tool{
 		&BrowserTool{
 			NameDesc:        "navigate",
-			DescriptionDesc: "Useful for navigating to a specific URL. Input should be the full URL.",
+			DescriptionDesc: "Navigates to a specific URL. Pass {\"__arg1\": \"https://example.com\"}.",
 			SessionID:       sessionID,
 			ActionType:      "navigate",
 		},
 		&BrowserTool{
 			NameDesc:        "extract_content",
-			DescriptionDesc: "Reads all the text content of the current webpage. Use this when the user asks to summarize or answer questions about the current page. IMPORTANT: Input MUST be the exact word 'none'.",
+			DescriptionDesc: "Reads all the text content of the current webpage. Always pass {\"__arg1\": \"body\"} as the argument.",
 			SessionID:       sessionID,
 			ActionType:      "extract_content",
 		},
 		&BrowserTool{
 			NameDesc:        "extract_elements",
-			DescriptionDesc: "Extracts all interactive elements from the current page and returns a list with stable IDs. Call this before clicking or filling inputs. IMPORTANT: Input MUST be the exact word 'none'.",
+			DescriptionDesc: "Extracts all interactive elements from the current page and returns a list with stable IDs. Call this before clicking or filling inputs. Always pass {\"__arg1\": \"all\"} as the argument.",
 			SessionID:       sessionID,
 			ActionType:      "extract_elements",
 		},
 		&BrowserTool{
 			NameDesc:        "click_element",
-			DescriptionDesc: "Clicks an element on the page. Input must be the stable ID obtained from extract_elements.",
+			DescriptionDesc: "Clicks an element on the page. Pass {\"__arg1\": \"<stable_id>\"} using an ID from extract_elements.",
 			SessionID:       sessionID,
 			ActionType:      "click",
 		},
 		&BrowserTool{
 			NameDesc:        "fill_input",
-			DescriptionDesc: "Fills a text input. Input format should be a JSON string with 'id' (from extract_elements) and 'value'. Example: {\"id\":\"123\", \"value\":\"test\"}",
+			DescriptionDesc: "Fills a text input. Pass {\"__arg1\": \"123|hello\"} using <element_id>|<text_to_type>.",
 			SessionID:       sessionID,
 			ActionType:      "fill_input",
 		},
 		&BrowserTool{
 			NameDesc:        "scroll",
-			DescriptionDesc: "Scrolls the page. Input MUST be one of: 'down', 'up', 'top', 'bottom'.",
+			DescriptionDesc: "Scrolls the page. Pass {\"__arg1\": \"down\"} (one of: down, up, top, bottom).",
 			SessionID:       sessionID,
 			ActionType:      "scroll",
 		},
 		&BrowserTool{
 			NameDesc:        "browser_history",
-			DescriptionDesc: "Navigates browser history or refreshes the page. Input MUST be one of: 'back', 'forward', 'refresh'.",
+			DescriptionDesc: "Navigates browser history or refreshes the page. Pass {\"__arg1\": \"back\"} (one of: back, forward, refresh).",
 			SessionID:       sessionID,
 			ActionType:      "browser_history",
 		},
 		&BrowserTool{
 			NameDesc:        "get_current_url",
-			DescriptionDesc: "Returns the current URL of the active tab. IMPORTANT: Input MUST be the exact word 'none'.",
+			DescriptionDesc: "Returns the current URL of the active tab. Always pass {\"__arg1\": \"active\"} as the argument.",
 			SessionID:       sessionID,
 			ActionType:      "get_current_url",
 		},
