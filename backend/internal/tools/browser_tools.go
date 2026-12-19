@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"browser-copilot-backend/internal/db"
+	"browser-copilot-backend/internal/observability"
 	"github.com/tmc/langchaingo/tools"
 )
 
@@ -55,15 +57,22 @@ type SessionManager struct {
 	PendingApprovals map[string]chan bool
 	RequestOwners    map[string]string
 	RequireApproval  bool
+	PG               *sql.DB
 	SendToBrowser    func(sessionID string, msg []byte) error
 }
 
-var GlobalSessionManager = &SessionManager{
-	PendingActions:   make(map[string]chan string),
-	PendingApprovals: make(map[string]chan bool),
-	RequestOwners:    make(map[string]string),
-	RequireApproval:  true,
+// NewSessionManager constructs an isolated SessionManager instance.
+func NewSessionManager(pg *sql.DB, requireApproval bool) *SessionManager {
+	return &SessionManager{
+		PendingActions:   make(map[string]chan string),
+		PendingApprovals: make(map[string]chan bool),
+		RequestOwners:    make(map[string]string),
+		RequireApproval:  requireApproval,
+		PG:               pg,
+	}
 }
+
+var GlobalSessionManager = NewSessionManager(nil, true)
 
 // RequiresApproval returns true for browser actions that mutate page state or navigate.
 func RequiresApproval(action string) bool {
@@ -75,15 +84,22 @@ func RequiresApproval(action string) bool {
 	}
 }
 
-func logBrowserAction(sessionID, action, target, value, status string) {
-	if db.PG == nil {
+func (s *SessionManager) logBrowserAction(ctx context.Context, sessionID, action, target, value, status string) {
+	pg := s.PG
+	if pg == nil {
+		pg = db.PG
+	}
+	if pg == nil {
 		return
 	}
 	payload, _ := json.Marshal(map[string]string{"target": target, "value": value})
-	_, _ = db.PG.Exec(
+	if _, err := pg.ExecContext(
+		ctx,
 		`INSERT INTO browser_actions (session_id, action_type, payload, status) VALUES ($1, $2, $3, $4)`,
 		sessionID, action, string(payload), status,
-	)
+	); err != nil {
+		observability.LoggerFromContext(ctx).Warn("Failed to audit browser action", "action", action, "status", status, "error", err)
+	}
 }
 
 func (s *SessionManager) RequestApproval(sessionID, action, target, value string) (bool, error) {
@@ -172,21 +188,21 @@ func (s *SessionManager) DispatchActionCtx(ctx context.Context, sessionID, actio
 	}
 
 	if s.RequireApproval && RequiresApproval(action) {
-		logBrowserAction(sessionID, action, target, value, "pending")
+		s.logBrowserAction(ctx, sessionID, action, target, value, "pending")
 		approved, err := s.RequestApprovalCtx(ctx, sessionID, action, target, value)
 		if err != nil {
 			status := "timeout"
 			if ctx.Err() != nil {
 				status = "cancelled"
 			}
-			logBrowserAction(sessionID, action, target, value, status)
+			s.logBrowserAction(ctx, sessionID, action, target, value, status)
 			return "", err
 		}
 		if !approved {
-			logBrowserAction(sessionID, action, target, value, "rejected")
+			s.logBrowserAction(ctx, sessionID, action, target, value, "rejected")
 			return "Action rejected by user", nil
 		}
-		logBrowserAction(sessionID, action, target, value, "approved")
+		s.logBrowserAction(ctx, sessionID, action, target, value, "approved")
 	}
 
 	requestID := fmt.Sprintf("%d", time.Now().UnixNano())
@@ -226,7 +242,7 @@ func (s *SessionManager) DispatchActionCtx(ctx context.Context, sessionID, actio
 
 	select {
 	case res := <-ch:
-		logBrowserAction(sessionID, action, target, value, "executed")
+		s.logBrowserAction(ctx, sessionID, action, target, value, "executed")
 		return res, nil
 	case <-ctx.Done():
 		s.mu.Lock()
@@ -265,10 +281,12 @@ type BrowserTool struct {
 	DescriptionDesc string
 	SessionID       string
 	ActionType      string
+	Manager         *SessionManager
 }
 
 func (t *BrowserTool) Name() string        { return t.NameDesc }
 func (t *BrowserTool) Description() string { return t.DescriptionDesc }
+
 // normalizeToolInput unwraps {"__arg1": "..."} when a ReAct model echoes the OpenAI schema,
 // while preserving raw string inputs.
 func normalizeToolInput(input string) string {
@@ -285,64 +303,81 @@ func normalizeToolInput(input string) string {
 }
 
 func (t *BrowserTool) Call(ctx context.Context, input string) (string, error) {
+	mgr := t.Manager
+	if mgr == nil {
+		mgr = GlobalSessionManager
+	}
 	normalized := normalizeToolInput(input)
 	if t.ActionType == "fill_input" && strings.Contains(normalized, "|") {
 		parts := strings.SplitN(normalized, "|", 2)
-		return GlobalSessionManager.DispatchActionCtx(ctx, t.SessionID, t.ActionType, strings.TrimSpace(parts[0]), parts[1])
+		return mgr.DispatchActionCtx(ctx, t.SessionID, t.ActionType, strings.TrimSpace(parts[0]), parts[1])
 	}
-	return GlobalSessionManager.DispatchActionCtx(ctx, t.SessionID, t.ActionType, normalized, "")
+	return mgr.DispatchActionCtx(ctx, t.SessionID, t.ActionType, normalized, "")
 }
 
-// CreateBrowserTools returns a list of tools for the LangChain agent
+// CreateBrowserTools returns a list of tools bound to GlobalSessionManager.
 func CreateBrowserTools(sessionID string) []tools.Tool {
+	return CreateBrowserToolsForManager(GlobalSessionManager, sessionID)
+}
+
+// CreateBrowserToolsForManager returns a list of tools bound to a specific SessionManager.
+func CreateBrowserToolsForManager(mgr *SessionManager, sessionID string) []tools.Tool {
 	return []tools.Tool{
 		&BrowserTool{
 			NameDesc:        "navigate",
 			DescriptionDesc: "Navigates to a specific URL. Pass {\"__arg1\": \"https://example.com\"}.",
 			SessionID:       sessionID,
 			ActionType:      "navigate",
+			Manager:         mgr,
 		},
 		&BrowserTool{
 			NameDesc:        "extract_content",
 			DescriptionDesc: "Reads all the text content of the current webpage. Always pass {\"__arg1\": \"body\"} as the argument.",
 			SessionID:       sessionID,
 			ActionType:      "extract_content",
+			Manager:         mgr,
 		},
 		&BrowserTool{
 			NameDesc:        "extract_elements",
 			DescriptionDesc: "Extracts all interactive elements from the current page and returns a list with stable IDs. Call this before clicking or filling inputs. Always pass {\"__arg1\": \"all\"} as the argument.",
 			SessionID:       sessionID,
 			ActionType:      "extract_elements",
+			Manager:         mgr,
 		},
 		&BrowserTool{
 			NameDesc:        "click_element",
 			DescriptionDesc: "Clicks an element on the page. Pass {\"__arg1\": \"<stable_id>\"} using an ID from extract_elements.",
 			SessionID:       sessionID,
 			ActionType:      "click",
+			Manager:         mgr,
 		},
 		&BrowserTool{
 			NameDesc:        "fill_input",
 			DescriptionDesc: "Fills a text input. Pass {\"__arg1\": \"123|hello\"} using <element_id>|<text_to_type>.",
 			SessionID:       sessionID,
 			ActionType:      "fill_input",
+			Manager:         mgr,
 		},
 		&BrowserTool{
 			NameDesc:        "scroll",
 			DescriptionDesc: "Scrolls the page. Pass {\"__arg1\": \"down\"} (one of: down, up, top, bottom).",
 			SessionID:       sessionID,
 			ActionType:      "scroll",
+			Manager:         mgr,
 		},
 		&BrowserTool{
 			NameDesc:        "browser_history",
 			DescriptionDesc: "Navigates browser history or refreshes the page. Pass {\"__arg1\": \"back\"} (one of: back, forward, refresh).",
 			SessionID:       sessionID,
 			ActionType:      "browser_history",
+			Manager:         mgr,
 		},
 		&BrowserTool{
 			NameDesc:        "get_current_url",
 			DescriptionDesc: "Returns the current URL of the active tab. Always pass {\"__arg1\": \"active\"} as the argument.",
 			SessionID:       sessionID,
 			ActionType:      "get_current_url",
+			Manager:         mgr,
 		},
 	}
 }
