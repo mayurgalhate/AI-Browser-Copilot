@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"browser-copilot-backend/internal/config"
@@ -86,8 +87,21 @@ func (s *Service) RunAgentStream(ctx context.Context, sessionID, query string, o
 		chains.WithMaxTokens(2048),
 		chains.WithCallback(usageCb),
 	}
-	if onChunk != nil && caps.SupportsStreaming {
+
+	reqStart := time.Now()
+	canSafeStream := onChunk != nil && caps.SupportsStreaming && caps.SupportsOpenAIFunctions
+	if onChunk != nil && !canSafeStream {
+		s.metrics.RecordStreamingFallback()
+	}
+	if canSafeStream {
+		var ttftOnce sync.Once
 		callOpts = append(callOpts, chains.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
+			if len(chunk) == 0 {
+				return nil
+			}
+			ttftOnce.Do(func() {
+				s.metrics.RecordTTFT(time.Since(reqStart))
+			})
 			onChunk(string(chunk))
 			return nil
 		}))
