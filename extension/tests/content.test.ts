@@ -42,6 +42,19 @@ describe('extractor', () => {
     expect(input.getAttribute('data-copilot-id')).toBe('copilot-el-1');
   });
 
+  it('caps extracted elements at 60 and truncates long labels', () => {
+    const longLabel = 'x'.repeat(80);
+    document.body.innerHTML = Array.from({ length: 75 }, (_, i) =>
+      `<button aria-label="${i === 0 ? longLabel : `Btn ${i}`}"> </button>`
+    ).join('');
+
+    document.querySelectorAll('button').forEach((btn) => mockVisibleRect(btn, true));
+
+    const parsed = JSON.parse(extractInteractiveElements());
+    expect(parsed).toHaveLength(60);
+    expect(parsed[0].text.length).toBeLessThanOrEqual(51);
+  });
+
   it('extracts body text up to 5000 characters', () => {
     const longText = 'a'.repeat(6000);
     Object.defineProperty(document.body, 'innerText', {
