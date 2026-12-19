@@ -81,15 +81,38 @@ function sendToolResponse(requestID: string, result: string) {
   }
 }
 
+function waitForWebSocket(timeoutMs = 3000): Promise<boolean> {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    return Promise.resolve(true);
+  }
+  connectWebSocket();
+
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const timer = setInterval(() => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        clearInterval(timer);
+        resolve(true);
+      } else if (Date.now() - start >= timeoutMs) {
+        clearInterval(timer);
+        resolve(false);
+      }
+    }, 50);
+  });
+}
+
 // Listen for messages from the Side Panel
 chrome.runtime.onMessage.addListener((message: any, _sender: any, sendResponse: any) => {
   if (message.type === "SEND_CHAT") {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(message.text);
-      sendResponse({ success: true });
-    } else {
-      sendResponse({ success: false, error: "WS not connected" });
-    }
+    waitForWebSocket(3000).then((connected) => {
+      if (connected && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(message.text);
+        sendResponse({ success: true });
+      } else {
+        sendResponse({ success: false, error: "WS not connected" });
+      }
+    });
+    return true; // Keep message channel open for async response
   } else if (message.type === "APPROVAL_RESPONSE") {
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({
