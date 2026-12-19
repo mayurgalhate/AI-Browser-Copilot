@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { useCopilotChat } from './hooks/useCopilotChat';
+import { loadBackendConfig, saveBackendConfig } from './config/backendConfig';
 
 declare const chrome: any;
 
@@ -19,7 +20,34 @@ function App() {
   } = useCopilotChat();
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'ask' | 'act'>('ask');
+  const [showSettings, setShowSettings] = useState(false);
+  const [backendUrlInput, setBackendUrlInput] = useState('http://localhost:8080');
+  const [apiTokenInput, setApiTokenInput] = useState('');
+  const [settingsError, setSettingsError] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!chrome?.storage?.local) return;
+    loadBackendConfig((keys) => chrome.storage.local.get(keys)).then((cfg) => {
+      setBackendUrlInput(cfg.apiBase);
+      setApiTokenInput(cfg.apiToken);
+    });
+  }, []);
+
+  const handleSaveSettings = async () => {
+    try {
+      setSettingsError('');
+      await saveBackendConfig(
+        (items) => chrome.storage.local.set(items),
+        backendUrlInput,
+        apiTokenInput
+      );
+      setShowSettings(false);
+      chrome.runtime?.sendMessage?.({ type: 'RECONNECT_WS' });
+    } catch (err: any) {
+      setSettingsError(err?.message || 'Invalid settings');
+    }
+  };
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -108,8 +136,55 @@ function App() {
             Act
           </button>
           </div>
+          <button
+            onClick={() => setShowSettings((prev) => !prev)}
+            title="Backend Settings"
+            className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-slate-200 border border-white/10 transition-colors text-xs"
+          >
+            ⚙️
+          </button>
         </div>
       </div>
+
+      {showSettings && (
+        <div className="p-3 border-b border-white/10 bg-black/40 space-y-2 text-xs">
+          <div>
+            <label className="block text-slate-400 mb-1">Backend URL</label>
+            <input
+              type="text"
+              value={backendUrlInput}
+              onChange={(e) => setBackendUrlInput(e.target.value)}
+              placeholder="http://localhost:8080"
+              className="w-full px-2.5 py-1.5 rounded bg-black/50 border border-white/10 text-slate-200 focus:outline-none focus:border-indigo-400"
+            />
+          </div>
+          <div>
+            <label className="block text-slate-400 mb-1">API Token (optional in dev)</label>
+            <input
+              type="password"
+              value={apiTokenInput}
+              onChange={(e) => setApiTokenInput(e.target.value)}
+              placeholder="Bearer token"
+              className="w-full px-2.5 py-1.5 rounded bg-black/50 border border-white/10 text-slate-200 focus:outline-none focus:border-indigo-400"
+            />
+          </div>
+          {settingsError && <p className="text-red-400">{settingsError}</p>}
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={() => setShowSettings(false)}
+              className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-slate-300"
+            >
+              Cancel
+            </button>
+            <button
+              onClick={handleSaveSettings}
+              className="px-2.5 py-1 rounded bg-indigo-500 hover:bg-indigo-600 text-white font-medium"
+            >
+              Save &amp; Reconnect
+            </button>
+          </div>
+        </div>
+      )}
       
       {/* Messages Area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4 select-text">
