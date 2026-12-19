@@ -139,9 +139,12 @@ npm run build
 ### Environment Variables (`.env`)
 
 ```env
-GROQ_API_KEY=     # Groq API authentication (required)
-GROQ_BASE_URL=    # OpenAI-compatible Groq endpoint (default: https://api.groq.com/openai/v1)
-GROQ_MODEL=       # LLM model ID (default: openai/gpt-oss-120b)
+LLM_PROVIDER=groq # groq | openai | anthropic | gemini | openrouter | ollama
+LLM_API_KEY=      # Optional unified key (or set GROQ_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY)
+LLM_MODEL=        # Optional model override
+LLM_BASE_URL=     # Optional custom OpenAI-compatible base URL
+GROQ_API_KEY=     # Groq API key (backward-compatible default)
+GROQ_MODEL=       # Groq model ID (default: openai/gpt-oss-120b)
 DB_URL=           # PostgreSQL + pgvector connection string
 REDIS_URL=        # Redis session store address
 PORT=             # HTTP/WebSocket server port (default: 8080)

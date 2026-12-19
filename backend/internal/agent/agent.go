@@ -13,13 +13,20 @@ import (
 	brtools "browser-copilot-backend/internal/tools"
 	"github.com/tmc/langchaingo/agents"
 	"github.com/tmc/langchaingo/chains"
+	"github.com/tmc/langchaingo/llms"
 	"github.com/tmc/langchaingo/llms/openai"
 	"github.com/tmc/langchaingo/memory"
+	lctools "github.com/tmc/langchaingo/tools"
 )
 
 const (
 	maxHistoryTurns = 20
 	sessionTTL      = 24 * time.Hour
+
+	systemPrompt = "You are AI Browser Copilot inside a Chrome extension. " +
+		"NEVER claim you navigated, clicked, filled an input, or searched unless you actually called the corresponding browser tool and observed its result. " +
+		"In [ACT MODE], you MUST use tools: call extract_elements first to get element IDs, then fill_input and click_element (or navigate directly to a search URL when appropriate). " +
+		"In [ASK MODE], use extract_content to read the active tab or answer using the provided browsing history context."
 )
 
 type chatTurn struct {
@@ -27,15 +34,16 @@ type chatTurn struct {
 	AI   string `json:"ai"`
 }
 
-// NewGroqLLM creates an LLM client pointing to Groq via OpenAI provider
+// NewGroqLLM creates an LLM client pointing to Groq via OpenAI provider (retained for backward compatibility).
 func NewGroqLLM() (*openai.LLM, error) {
 	apiKey := config.AppConfig.GroqAPIKey
 	baseURL := config.AppConfig.GroqBaseURL
+	model := config.AppConfig.GroqModel
 
 	return openai.New(
 		openai.WithBaseURL(baseURL),
 		openai.WithToken(apiKey),
-		openai.WithModel(config.AppConfig.GroqModel),
+		openai.WithModel(model),
 	)
 }
 
@@ -89,9 +97,14 @@ func saveSessionTurn(ctx context.Context, sessionID, userMsg, aiMsg string) {
 	}
 }
 
-// RunAgent executes a query using the agent with tools
+// RunAgent executes a query using the configured LLM provider and browser tools.
 func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
-	llm, err := NewGroqLLM()
+	return RunAgentStream(ctx, sessionID, query, nil)
+}
+
+// RunAgentStream executes a query and optionally streams output chunks via onChunk.
+func RunAgentStream(ctx context.Context, sessionID, query string, onChunk func(string)) (string, error) {
+	llm, caps, err := NewLLM(ctx, config.AppConfig)
 	if err != nil {
 		return "", err
 	}
@@ -111,25 +124,48 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 		)
 	}
 
-	fnAgent := agents.NewOpenAIFunctionsAgent(
-		llm,
-		browserTools,
-		agents.NewOpenAIOption().WithSystemMessage(
-			"You are AI Browser Copilot inside a Chrome extension. "+
-				"NEVER claim you navigated, clicked, filled an input, or searched unless you actually called the corresponding browser tool and observed its result. "+
-				"In [ACT MODE], you MUST use tools: call extract_elements first to get element IDs, then fill_input and click_element (or navigate directly to a search URL when appropriate). "+
-				"In [ASK MODE], use extract_content to read the active tab or answer using the provided browsing history context.",
-		),
-	)
-	executor := agents.NewExecutor(
-		fnAgent,
-		agents.WithMemory(mem),
-		agents.WithMaxIterations(10),
-	)
+	executor, err := buildExecutor(llm, caps, browserTools, mem)
+	if err != nil {
+		return "", err
+	}
 
-	res, err := chains.Run(ctx, executor, augmentedQuery, chains.WithMaxTokens(2048))
+	callOpts := []chains.ChainCallOption{chains.WithMaxTokens(2048)}
+	if onChunk != nil && caps.SupportsStreaming {
+		callOpts = append(callOpts, chains.WithStreamingFunc(func(_ context.Context, chunk []byte) error {
+			onChunk(string(chunk))
+			return nil
+		}))
+	}
+
+	res, err := chains.Run(ctx, executor, augmentedQuery, callOpts...)
 	if err == nil && res != "" {
 		saveSessionTurn(ctx, sessionID, query, res)
 	}
 	return res, err
+}
+
+func buildExecutor(llm llms.Model, caps ProviderCapabilities, browserTools []lctools.Tool, mem *memory.ConversationBuffer) (*agents.Executor, error) {
+	if caps.SupportsOpenAIFunctions {
+		fnAgent := agents.NewOpenAIFunctionsAgent(
+			llm,
+			browserTools,
+			agents.NewOpenAIOption().WithSystemMessage(systemPrompt),
+		)
+		return agents.NewExecutor(
+			fnAgent,
+			agents.WithMemory(mem),
+			agents.WithMaxIterations(10),
+		), nil
+	}
+
+	return agents.Initialize(
+		llm,
+		browserTools,
+		agents.ConversationalReactDescription,
+		agents.WithMemory(mem),
+		agents.WithMaxIterations(10),
+		agents.WithParserErrorHandler(agents.NewParserErrorHandler(func(_ string) string {
+			return "Format error: either call a tool using Thought/Action/Action Input, or start your final answer with 'AI: '."
+		})),
+	)
 }

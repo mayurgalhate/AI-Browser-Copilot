@@ -3,17 +3,25 @@ package config
 import (
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
 
 type Config struct {
+	LLMProvider string
+	LLMAPIKey   string
+	LLMBaseURL  string
+	LLMModel    string
+
+	// Backward-compatible Groq fields
 	GroqAPIKey  string
 	GroqBaseURL string
 	GroqModel   string
-	DBURL       string
-	RedisURL    string
-	Port        string
+
+	DBURL    string
+	RedisURL string
+	Port     string
 }
 
 var AppConfig *Config
@@ -21,17 +29,91 @@ var AppConfig *Config
 func LoadConfig() {
 	_ = godotenv.Load() // Ignore error if .env doesn't exist (e.g. in prod)
 
+	provider := strings.ToLower(strings.TrimSpace(getEnvOrDefault("LLM_PROVIDER", "groq")))
+	groqKey := os.Getenv("GROQ_API_KEY")
+	groqURL := getEnvOrDefault("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
+	groqModel := getEnvOrDefault("GROQ_MODEL", "openai/gpt-oss-120b")
+
 	AppConfig = &Config{
-		GroqAPIKey:  os.Getenv("GROQ_API_KEY"),
-		GroqBaseURL: getEnvOrDefault("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
-		GroqModel:   getEnvOrDefault("GROQ_MODEL", "openai/gpt-oss-120b"),
+		LLMProvider: provider,
+		LLMAPIKey:   resolveAPIKey(provider, groqKey),
+		LLMBaseURL:  resolveBaseURL(provider, groqURL),
+		LLMModel:    resolveModel(provider, groqModel),
+		GroqAPIKey:  groqKey,
+		GroqBaseURL: groqURL,
+		GroqModel:   groqModel,
 		DBURL:       getEnvOrDefault("DB_URL", "postgres://user:password@localhost:5432/copilot?sslmode=disable"),
 		RedisURL:    getEnvOrDefault("REDIS_URL", "localhost:6379"),
 		Port:        getEnvOrDefault("PORT", "8080"),
 	}
 
-	if AppConfig.GroqAPIKey == "" {
-		slog.Warn("GROQ_API_KEY is not set. LLM features will fail.")
+	if AppConfig.LLMAPIKey == "" && AppConfig.LLMProvider != "ollama" {
+		slog.Warn("LLM API key is not set. LLM features will fail.", "provider", AppConfig.LLMProvider)
+	}
+}
+
+func resolveAPIKey(provider, groqKey string) string {
+	if key := os.Getenv("LLM_API_KEY"); key != "" {
+		return key
+	}
+	switch provider {
+	case "groq":
+		return groqKey
+	case "openai":
+		return os.Getenv("OPENAI_API_KEY")
+	case "anthropic":
+		return os.Getenv("ANTHROPIC_API_KEY")
+	case "gemini":
+		if key := os.Getenv("GEMINI_API_KEY"); key != "" {
+			return key
+		}
+		return os.Getenv("GOOGLE_API_KEY")
+	case "openrouter":
+		return os.Getenv("OPENROUTER_API_KEY")
+	case "ollama":
+		return getEnvOrDefault("OLLAMA_API_KEY", "ollama")
+	default:
+		return ""
+	}
+}
+
+func resolveBaseURL(provider, groqURL string) string {
+	if url := os.Getenv("LLM_BASE_URL"); url != "" {
+		return url
+	}
+	switch provider {
+	case "groq":
+		return groqURL
+	case "openai":
+		return os.Getenv("OPENAI_BASE_URL")
+	case "openrouter":
+		return getEnvOrDefault("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+	case "ollama":
+		return getEnvOrDefault("OLLAMA_BASE_URL", "http://localhost:11434/v1")
+	default:
+		return ""
+	}
+}
+
+func resolveModel(provider, groqModel string) string {
+	if model := os.Getenv("LLM_MODEL"); model != "" {
+		return model
+	}
+	switch provider {
+	case "groq":
+		return groqModel
+	case "openai":
+		return "gpt-4o-mini"
+	case "anthropic":
+		return "claude-3-5-sonnet-latest"
+	case "gemini":
+		return "gemini-2.5-flash"
+	case "openrouter":
+		return "openai/gpt-4o-mini"
+	case "ollama":
+		return "llama3.2"
+	default:
+		return ""
 	}
 }
 
