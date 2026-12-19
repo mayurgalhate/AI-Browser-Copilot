@@ -1,0 +1,136 @@
+package observability
+
+import (
+	"sync/atomic"
+	"time"
+)
+
+// TokenUsage distinguishes reported token counts (including an explicit 0) from unavailable usage (nil).
+type TokenUsage struct {
+	PromptTokens     int64
+	CompletionTokens int64
+	TotalTokens      int64
+}
+
+// Metrics stores lock-free process metrics with bounded labels.
+type Metrics struct {
+	llmRequests            atomic.Int64
+	llmErrors              atomic.Int64
+	llmLatencyMsTotal      atomic.Int64
+	llmTokensReported      atomic.Int64
+	llmTokensUnavailable   atomic.Int64
+	llmPromptTokensTotal   atomic.Int64
+	llmCompletionTokensTot atomic.Int64
+	llmTotalTokens         atomic.Int64
+
+	ragQueries        atomic.Int64
+	ragErrors         atomic.Int64
+	ragLatencyMsTotal atomic.Int64
+
+	apiErrors4xx atomic.Int64
+	apiErrors5xx atomic.Int64
+	wsErrors     atomic.Int64
+}
+
+func NewMetrics() *Metrics {
+	return &Metrics{}
+}
+
+func (m *Metrics) RecordLLMCall(duration time.Duration, err error, usage *TokenUsage) {
+	if m == nil {
+		return
+	}
+	m.llmRequests.Add(1)
+	m.llmLatencyMsTotal.Add(duration.Milliseconds())
+	if err != nil {
+		m.llmErrors.Add(1)
+	}
+	if usage == nil {
+		m.llmTokensUnavailable.Add(1)
+		return
+	}
+	m.llmTokensReported.Add(1)
+	m.llmPromptTokensTotal.Add(usage.PromptTokens)
+	m.llmCompletionTokensTot.Add(usage.CompletionTokens)
+	m.llmTotalTokens.Add(usage.TotalTokens)
+}
+
+func (m *Metrics) RecordRAGQuery(duration time.Duration, err error) {
+	if m == nil {
+		return
+	}
+	m.ragQueries.Add(1)
+	m.ragLatencyMsTotal.Add(duration.Milliseconds())
+	if err != nil {
+		m.ragErrors.Add(1)
+	}
+}
+
+// RecordAPIError increments bounded error counters ("4xx", "5xx", or "ws").
+func (m *Metrics) RecordAPIError(category string) {
+	if m == nil {
+		return
+	}
+	switch category {
+	case "4xx":
+		m.apiErrors4xx.Add(1)
+	case "5xx":
+		m.apiErrors5xx.Add(1)
+	case "ws":
+		m.wsErrors.Add(1)
+	}
+}
+
+type MetricsSnapshot struct {
+	LLM struct {
+		Requests          int64   `json:"requests_total"`
+		Errors            int64   `json:"errors_total"`
+		AvgLatencyMs      float64 `json:"avg_latency_ms"`
+		TokensReported    int64   `json:"token_usage_reported_calls"`
+		TokensUnavailable int64   `json:"token_usage_unavailable_calls"`
+		PromptTokens      int64   `json:"prompt_tokens_total"`
+		CompletionTokens  int64   `json:"completion_tokens_total"`
+		TotalTokens       int64   `json:"total_tokens"`
+	} `json:"llm"`
+	RAG struct {
+		Queries      int64   `json:"queries_total"`
+		Errors       int64   `json:"errors_total"`
+		AvgLatencyMs float64 `json:"avg_latency_ms"`
+	} `json:"rag"`
+	APIErrors struct {
+		REST4xx int64 `json:"rest_4xx"`
+		REST5xx int64 `json:"rest_5xx"`
+		WS      int64 `json:"ws_errors"`
+	} `json:"api_errors"`
+}
+
+func (m *Metrics) Snapshot() MetricsSnapshot {
+	var snap MetricsSnapshot
+	if m == nil {
+		return snap
+	}
+
+	llmReqs := m.llmRequests.Load()
+	snap.LLM.Requests = llmReqs
+	snap.LLM.Errors = m.llmErrors.Load()
+	if llmReqs > 0 {
+		snap.LLM.AvgLatencyMs = float64(m.llmLatencyMsTotal.Load()) / float64(llmReqs)
+	}
+	snap.LLM.TokensReported = m.llmTokensReported.Load()
+	snap.LLM.TokensUnavailable = m.llmTokensUnavailable.Load()
+	snap.LLM.PromptTokens = m.llmPromptTokensTotal.Load()
+	snap.LLM.CompletionTokens = m.llmCompletionTokensTot.Load()
+	snap.LLM.TotalTokens = m.llmTotalTokens.Load()
+
+	ragQ := m.ragQueries.Load()
+	snap.RAG.Queries = ragQ
+	snap.RAG.Errors = m.ragErrors.Load()
+	if ragQ > 0 {
+		snap.RAG.AvgLatencyMs = float64(m.ragLatencyMsTotal.Load()) / float64(ragQ)
+	}
+
+	snap.APIErrors.REST4xx = m.apiErrors4xx.Load()
+	snap.APIErrors.REST5xx = m.apiErrors5xx.Load()
+	snap.APIErrors.WS = m.wsErrors.Load()
+	return snap
+}
