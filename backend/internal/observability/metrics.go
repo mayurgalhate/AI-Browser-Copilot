@@ -1,8 +1,12 @@
 package observability
 
 import (
+	"database/sql"
+	"runtime"
 	"sync/atomic"
 	"time"
+
+	"github.com/redis/go-redis/v9"
 )
 
 // TokenUsage distinguishes reported token counts (including an explicit 0) from unavailable usage (nil).
@@ -132,10 +136,72 @@ type MetricsSnapshot struct {
 		REST5xx int64 `json:"rest_5xx"`
 		WS      int64 `json:"ws_errors"`
 	} `json:"api_errors"`
+	Runtime struct {
+		Goroutines      int     `json:"goroutines"`
+		HeapAllocMB     float64 `json:"heap_alloc_mb"`
+		SysMB           float64 `json:"sys_mb"`
+		GCCount         uint32  `json:"gc_count"`
+		GCPauseTotalMs  float64 `json:"gc_pause_total_ms"`
+	} `json:"runtime"`
+	Pools struct {
+		Postgres *PostgresPoolStats `json:"postgres,omitempty"`
+		Redis    *RedisPoolStats    `json:"redis,omitempty"`
+	} `json:"pools"`
+}
+
+type PostgresPoolStats struct {
+	OpenConnections int     `json:"open_connections"`
+	InUse           int     `json:"in_use"`
+	Idle            int     `json:"idle"`
+	WaitCount       int64   `json:"wait_count"`
+	WaitDurationMs  float64 `json:"wait_duration_ms"`
+}
+
+type RedisPoolStats struct {
+	TotalConns uint32 `json:"total_conns"`
+	IdleConns  uint32 `json:"idle_conns"`
+	StaleConns uint32 `json:"stale_conns"`
+	Hits       uint32 `json:"hits"`
+	Misses     uint32 `json:"misses"`
+	Timeouts   uint32 `json:"timeouts"`
 }
 
 func (m *Metrics) Snapshot() MetricsSnapshot {
+	return m.SnapshotWithPools(nil, nil)
+}
+
+func (m *Metrics) SnapshotWithPools(pg *sql.DB, rdb *redis.Client) MetricsSnapshot {
 	var snap MetricsSnapshot
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	snap.Runtime.Goroutines = runtime.NumGoroutine()
+	snap.Runtime.HeapAllocMB = float64(ms.HeapAlloc) / (1024 * 1024)
+	snap.Runtime.SysMB = float64(ms.Sys) / (1024 * 1024)
+	snap.Runtime.GCCount = ms.NumGC
+	snap.Runtime.GCPauseTotalMs = float64(ms.PauseTotalNs) / 1e6
+
+	if pg != nil {
+		st := pg.Stats()
+		snap.Pools.Postgres = &PostgresPoolStats{
+			OpenConnections: st.OpenConnections,
+			InUse:           st.InUse,
+			Idle:            st.Idle,
+			WaitCount:       st.WaitCount,
+			WaitDurationMs:  float64(st.WaitDuration.Milliseconds()),
+		}
+	}
+	if rdb != nil {
+		st := rdb.PoolStats()
+		snap.Pools.Redis = &RedisPoolStats{
+			TotalConns: st.TotalConns,
+			IdleConns:  st.IdleConns,
+			StaleConns: st.StaleConns,
+			Hits:       st.Hits,
+			Misses:     st.Misses,
+			Timeouts:   st.Timeouts,
+		}
+	}
+
 	if m == nil {
 		return snap
 	}

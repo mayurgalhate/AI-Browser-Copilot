@@ -1,0 +1,67 @@
+services:
+  postgres_bench:
+    image: pgvector/pgvector:pg16
+    container_name: copilot_postgres_bench
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: secretpassword
+      POSTGRES_DB: copilot_db
+    volumes:
+      - ../backend/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d copilot_db"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis_bench:
+    image: redis:7-alpine
+    container_name: copilot_redis_bench
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  mockllm:
+    image: golang:latest
+    container_name: copilot_mockllm
+    working_dir: /app
+    volumes:
+      - ../backend:/app
+      - ${USERPROFILE}\go\pkg\mod:/go/pkg/mod
+    command: ["go", "run", "./cmd/mockllm"]
+    environment:
+      MOCK_PORT: "18081"
+      MOCK_TTFT_MS: "20"
+      MOCK_CHUNK_MS: "5"
+    ports:
+      - "18081:18081"
+
+  backend_bench:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    container_name: copilot_backend_bench
+    ports:
+      - "18080:8080"
+    environment:
+      APP_ENV: development
+      ALLOWED_ORIGINS: "http://localhost:*,chrome-extension://*"
+      RATE_LIMIT_RPM: ${BENCH_RATE_LIMIT_RPM:-100000}
+      LLM_PROVIDER: openai
+      LLM_API_KEY: mock-key
+      LLM_BASE_URL: http://mockllm:18081/v1
+      LLM_MODEL: mock-gpt
+      DB_URL: postgres://postgres:secretpassword@postgres_bench:5432/copilot_db?sslmode=disable
+      DB_MAX_OPEN_CONNS: "25"
+      DB_MAX_IDLE_CONNS: "10"
+      REDIS_URL: redis_bench:6379
+      REDIS_POOL_SIZE: "25"
+    depends_on:
+      postgres_bench:
+        condition: service_healthy
+      redis_bench:
+        condition: service_healthy
+      mockllm:
+        condition: service_started

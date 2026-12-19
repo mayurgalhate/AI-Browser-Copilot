@@ -157,7 +157,7 @@ func (s *Server) HealthHandler(c *gin.Context) {
 }
 
 func (s *Server) MetricsHandler(c *gin.Context) {
-	c.JSON(http.StatusOK, s.metrics.Snapshot())
+	c.JSON(http.StatusOK, s.metrics.SnapshotWithPools(s.pg, s.rdb))
 }
 
 func (s *Server) ReadyHandler(c *gin.Context) {
