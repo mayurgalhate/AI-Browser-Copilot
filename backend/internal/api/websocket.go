@@ -6,11 +6,19 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
+	"time"
 
 	"browser-copilot-backend/internal/agent"
 	brtools "browser-copilot-backend/internal/tools"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+)
+
+const (
+	// pingInterval is how often the server sends a ping to keep the connection alive
+	pingInterval = 20 * time.Second
+	// pongWait is how long the server waits for a pong before closing the connection
+	pongWait = 60 * time.Second
 )
 
 var upgrader = websocket.Upgrader{
@@ -77,6 +85,27 @@ func WsHandler(c *gin.Context) {
 		clientsMu.Unlock()
 		ws.Close()
 		slog.Info("🔴 Extension Disconnected", "session_id", sessionID)
+	}()
+
+	// Set pong handler: each received pong resets the read deadline
+	ws.SetReadDeadline(time.Now().Add(pongWait))
+	ws.SetPongHandler(func(string) error {
+		ws.SetReadDeadline(time.Now().Add(pongWait))
+		return nil
+	})
+
+	// Start a goroutine that sends pings every pingInterval
+	go func() {
+		ticker := time.NewTicker(pingInterval)
+		defer ticker.Stop()
+		for range ticker.C {
+			client.mu.Lock()
+			err := client.Conn.WriteControl(websocket.PingMessage, []byte{}, time.Now().Add(10*time.Second))
+			client.mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
 	}()
 
 	for {
