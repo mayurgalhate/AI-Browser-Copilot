@@ -33,7 +33,7 @@ func NewGroqLLM() (*openai.LLM, error) {
 	return openai.New(
 		openai.WithBaseURL(baseURL),
 		openai.WithToken(apiKey),
-		openai.WithModel("llama-3.3-70b-versatile"),
+		openai.WithModel(config.AppConfig.GroqModel),
 	)
 }
 

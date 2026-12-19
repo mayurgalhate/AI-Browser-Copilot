@@ -10,6 +10,7 @@ import (
 type Config struct {
 	GroqAPIKey  string
 	GroqBaseURL string
+	GroqModel   string
 	DBURL       string
 	RedisURL    string
 	Port        string
@@ -23,6 +24,7 @@ func LoadConfig() {
 	AppConfig = &Config{
 		GroqAPIKey:  os.Getenv("GROQ_API_KEY"),
 		GroqBaseURL: getEnvOrDefault("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
+		GroqModel:   getEnvOrDefault("GROQ_MODEL", "openai/gpt-oss-120b"),
 		DBURL:       getEnvOrDefault("DB_URL", "postgres://user:password@localhost:5432/copilot?sslmode=disable"),
 		RedisURL:    getEnvOrDefault("REDIS_URL", "localhost:6379"),
 		Port:        getEnvOrDefault("PORT", "8080"),
