@@ -85,4 +85,7 @@ func TestMetrics_TTFTAndStreamingMetrics(t *testing.T) {
 	if snap.LLM.StreamingFallbacks != 1 || snap.LLM.StreamErrors != 1 {
 		t.Fatalf("expected fallbacks=1 streamErrors=1, got %+v", snap.LLM)
 	}
+	if snap.Runtime.Goroutines <= 0 {
+		t.Fatalf("expected positive goroutine count, got %d", snap.Runtime.Goroutines)
+	}
 }
