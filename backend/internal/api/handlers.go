@@ -15,6 +15,12 @@ type ChatRequest struct {
 	Mode      string `json:"mode"` // "ask" or "act"
 }
 
+type RememberRequest struct {
+	URL     string `json:"url" binding:"required"`
+	Title   string `json:"title"`
+	Content string `json:"content" binding:"required"`
+}
+
 // HealthHandler returns API health status
 func HealthHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -59,4 +65,21 @@ func HistoryClearHandler(c *gin.Context) {
 	}
 	
 	c.JSON(http.StatusOK, gin.H{"status": "history cleared", "session_id": sessionID})
+}
+
+// RememberHandler indexes a webpage and its embeddings into PostgreSQL (pgvector)
+func RememberHandler(c *gin.Context) {
+	var req RememberRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	chunksCount, err := agent.RememberPage(c.Request.Context(), req.URL, req.Title, req.Content)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": "remembered", "url": req.URL, "chunks": chunksCount})
 }

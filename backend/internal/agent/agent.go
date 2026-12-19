@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"browser-copilot-backend/internal/config"
@@ -97,6 +99,13 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 	browserTools := brtools.CreateBrowserTools(sessionID)
 	mem := loadSessionMemory(ctx, sessionID)
 
+	augmentedQuery := query
+	if strings.HasPrefix(query, "[ASK MODE]") {
+		if ragDocs, ragErr := SearchRelevantPages(ctx, strings.TrimPrefix(query, "[ASK MODE]"), 3); ragErr == nil && len(ragDocs) > 0 {
+			augmentedQuery = fmt.Sprintf("%s\n\n[Relevant Browsing History Context]:\n%s", query, strings.Join(ragDocs, "\n---\n"))
+		}
+	}
+
 	executor, err := agents.Initialize(
 		llm,
 		browserTools,
@@ -108,7 +117,7 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 		return "", err
 	}
 
-	res, err := chains.Run(ctx, executor, query)
+	res, err := chains.Run(ctx, executor, augmentedQuery)
 	if err == nil && res != "" {
 		saveSessionTurn(ctx, sessionID, query, res)
 	}
