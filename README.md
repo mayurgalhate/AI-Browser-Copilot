@@ -118,14 +118,16 @@ npm run build
 
 ## Configuration
 
-| Variable | Description | Default |
-| :--- | :--- | :--- |
-| `GROQ_API_KEY` | API key for Groq inference | *(required)* |
-| `GROQ_BASE_URL` | OpenAI-compatible Groq base URL | `https://api.groq.com/openai/v1` |
-| `GROQ_MODEL` | Model ID passed to Groq | `openai/gpt-oss-120b` |
-| `DB_URL` | PostgreSQL connection string | `postgres://postgres:secretpassword@postgres:5432/copilot_db?sslmode=disable` |
-| `REDIS_URL` | Redis address | `redis:6379` |
-| `PORT` | HTTP/WebSocket server port | `8080` |
+### Environment Variables (`.env`)
+
+```env
+GROQ_API_KEY=     # Groq API authentication (required)
+GROQ_BASE_URL=    # OpenAI-compatible Groq endpoint (default: https://api.groq.com/openai/v1)
+GROQ_MODEL=       # LLM model ID (default: openai/gpt-oss-120b)
+DB_URL=           # PostgreSQL + pgvector connection string
+REDIS_URL=        # Redis session store address
+PORT=             # HTTP/WebSocket server port (default: 8080)
+```
 
 ---
 
