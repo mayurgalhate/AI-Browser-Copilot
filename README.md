@@ -78,43 +78,59 @@ flowchart LR
 
 ## Quick Start
 
-### 1. Clone & Configure
+### Option A: Cross-Platform Full Stack (Docker Compose — Windows, macOS, Linux)
+
+No local Go, PostgreSQL, Redis, or WSL2 installation is required to run the backend.
+
+1. **Clone & configure `.env`** in the project root:
+   ```bash
+   git clone https://github.com/mayurgalhate/AI-Browser-Copilot.git
+   cd AI-Browser-Copilot
+   ```
+   ```env
+   GROQ_API_KEY=gsk_your_api_key_here
+   GROQ_MODEL=openai/gpt-oss-120b
+   ```
+
+2. **Start Backend, PostgreSQL (`pgvector`), and Redis:**
+   ```bash
+   docker compose up --build -d
+   curl http://localhost:8080/health   # {"status":"ok"}
+   curl http://localhost:8080/ready    # {"postgres":"up","redis":"up","status":"ready"}
+   ```
+
+3. **Build & Load the Chrome Extension** (requires Node.js 22+):
+   ```bash
+   cd extension
+   npm ci
+   npm run build
+   ```
+   Open `chrome://extensions/`, enable **Developer mode**, click **Load unpacked**, and select `extension/dist/`. (Use the `⚙️` icon in the sidebar to point the extension to a custom backend URL or API token without rebuilding.)
+
+### Option B: Native Development Workflow (Linux / macOS / Windows WSL2)
+
+Keep `postgres` and `redis` in Docker while running Go and Node.js natively for fast `-race` tests and builds:
 
 ```bash
-git clone https://github.com/mayurgalhate/AI-Browser-Copilot.git
-cd AI-Browser-Copilot
+# 1. Start stateful dependencies only
+docker compose up -d postgres redis
+
+# 2. Run backend natively (stop containerized backend first if running: docker compose stop backend)
+cd backend
+go vet ./...
+go test -race -count=1 ./...
+DB_URL="postgres://postgres:secretpassword@127.0.0.1:5432/copilot_db?sslmode=disable" REDIS_URL="127.0.0.1:6379" go run main.go
+
+# 3. Build & test extension
+cd ../extension
+npm ci && npm test && npm run build
 ```
 
-Create a `.env` file in the project root:
+* **Windows + WSL2 tip:** Keep the repository inside the WSL2 Linux filesystem (`~/AI-Browser-Copilot`), set `COMPOSE_PROJECT_NAME=aibrowsercopilot` in `.env` if reusing existing Docker volumes, and load `\\wsl.localhost\Ubuntu-24.04\home\<user>\AI-Browser-Copilot\extension\dist` in Windows Chrome.
 
-```env
-GROQ_API_KEY=gsk_your_api_key_here
-GROQ_MODEL=openai/gpt-oss-120b
-```
+### Benchmarking
 
-### 2. Start Backend, Postgres (`pgvector`), and Redis
-
-```bash
-docker compose up --build -d
-```
-
-Verify the backend is running:
-
-```bash
-curl http://localhost:8080/health
-```
-
-### 3. Build & Load the Chrome Extension
-
-```bash
-cd extension
-npm install
-npm run build
-```
-
-1. Open `chrome://extensions/` in Chrome.
-2. Enable **Developer mode** (top right).
-3. Click **Load unpacked** and select `extension/dist/`.
+Run isolated load tests with `benchmarks/docker-compose.bench.yml` and `k6` (see [benchmarks/RESULTS.md](benchmarks/RESULTS.md) for methodology and baseline metrics).
 
 ---
 
