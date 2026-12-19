@@ -34,7 +34,21 @@ func NewLLM(ctx context.Context, cfg *config.Config) (llms.Model, ProviderCapabi
 		if provider != "ollama" && strings.TrimSpace(cfg.LLMAPIKey) == "" {
 			return nil, ProviderCapabilities{}, fmt.Errorf("%s provider requires an API key (set LLM_API_KEY or provider-specific key)", provider)
 		}
-		llm, err := newOpenAICompatibleLLM(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel)
+		baseURL := cfg.LLMBaseURL
+		model := cfg.LLMModel
+		token := cfg.LLMAPIKey
+		if provider == "ollama" {
+			if baseURL == "" {
+				baseURL = "http://localhost:11434/v1"
+			}
+			if model == "" {
+				model = "llama3.2"
+			}
+			if token == "" {
+				token = "ollama"
+			}
+		}
+		llm, err := newOpenAICompatibleLLM(baseURL, token, model)
 		if err != nil {
 			return nil, ProviderCapabilities{}, fmt.Errorf("init %s llm: %w", provider, err)
 		}
