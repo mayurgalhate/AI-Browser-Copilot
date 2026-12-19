@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ApprovalRequest, ChatMessage } from '../types/messages';
+import { applyStreamEvent, type StreamEventPayload } from './streamState';
 
 declare const chrome: any;
 
@@ -8,6 +9,8 @@ export function useCopilotChat() {
   const [wsStatus, setWsStatus] = useState<'connected' | 'disconnected' | 'connecting'>('connecting');
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
   const [isSyncingTabs, setIsSyncingTabs] = useState(false);
+  const [activeRequestID, setActiveRequestID] = useState<string | null>(null);
+  const activeRequestRef = useRef<string | null>(null);
 
   useEffect(() => {
     try {
@@ -26,12 +29,27 @@ export function useCopilotChat() {
 
     const messageListener = (message: any) => {
       if (message.type === "WS_STATUS") {
-        setWsStatus(message.status);
-        if (message.status === 'connected') {
-          setMessages(prev => [...prev, { id: Date.now().toString(), sender: 'system', text: '⚡ Connected to AI Brain' }]);
+        setWsStatus((prevStatus) => {
+          if (message.status === 'connected' && prevStatus !== 'connected') {
+            setMessages((prev) => [...prev, { id: `sys_conn_${Date.now()}`, sender: 'system', text: '⚡ Connected to AI Brain' }]);
+          }
+          return message.status;
+        });
+        if (message.status === 'disconnected') {
+          activeRequestRef.current = null;
+          setActiveRequestID(null);
         }
       } else if (message.type === "AI_MESSAGE") {
-        setMessages(prev => [...prev, { id: Date.now().toString(), sender: 'ai', text: message.text }]);
+        setMessages((prev) => [...prev, { id: `ai_${Date.now()}`, sender: 'ai', text: message.text }]);
+      } else if (message.type === "STREAM_EVENT") {
+        const ev = message.event as StreamEventPayload;
+        setMessages((prev) => applyStreamEvent(prev, ev));
+        if (ev.type === 'stream_end' || ev.type === 'stream_cancelled' || ev.type === 'stream_error') {
+          if (!ev.request_id || activeRequestRef.current === ev.request_id) {
+            activeRequestRef.current = null;
+            setActiveRequestID(null);
+          }
+        }
       } else if (message.type === "APPROVAL_REQUEST") {
         setPendingApproval(message.approval);
       }
@@ -42,7 +60,25 @@ export function useCopilotChat() {
   }, []);
 
   const addMessage = (message: ChatMessage) => {
-    setMessages(prev => [...prev, message]);
+    setMessages((prev) => [...prev, message]);
+  };
+
+  const startStreamRequest = (requestID: string) => {
+    activeRequestRef.current = requestID;
+    setActiveRequestID(requestID);
+  };
+
+  const clearActiveRequest = (requestID: string) => {
+    if (activeRequestRef.current === requestID) {
+      activeRequestRef.current = null;
+      setActiveRequestID(null);
+    }
+  };
+
+  const cancelActiveStream = () => {
+    const reqID = activeRequestRef.current;
+    if (!reqID) return;
+    chrome.runtime.sendMessage({ type: "CANCEL_STREAM", request_id: reqID });
   };
 
   const respondToApproval = (approved: boolean) => {
@@ -56,10 +92,10 @@ export function useCopilotChat() {
       approved
     });
 
-    setMessages(prev => [
+    setMessages((prev) => [
       ...prev,
       {
-        id: Date.now().toString(),
+        id: `appr_${Date.now()}`,
         sender: 'system',
         text: `${approved ? '✅ Approved' : '❌ Rejected'} action: ${req.action}${req.target ? ` (${req.target})` : ''}`
       }
@@ -73,13 +109,13 @@ export function useCopilotChat() {
       setIsSyncingTabs(false);
       if (chrome.runtime.lastError || !response || !response.success) {
         const err = chrome.runtime.lastError?.message || response?.error || 'Failed to sync tabs';
-        setMessages(prev => [...prev, { id: Date.now().toString(), sender: 'system', text: `⚠️ Tab Sync Error: ${err}` }]);
+        setMessages((prev) => [...prev, { id: `sync_err_${Date.now()}`, sender: 'system', text: `⚠️ Tab Sync Error: ${err}` }]);
         return;
       }
-      setMessages(prev => [
+      setMessages((prev) => [
         ...prev,
         {
-          id: Date.now().toString(),
+          id: `sync_ok_${Date.now()}`,
           sender: 'system',
           text: `📚 Synced ${response.indexed} tab(s) into memory (${response.skipped} unchanged)`
         }
@@ -92,7 +128,11 @@ export function useCopilotChat() {
     wsStatus,
     pendingApproval,
     isSyncingTabs,
+    activeRequestID,
     addMessage,
+    startStreamRequest,
+    clearActiveRequest,
+    cancelActiveStream,
     respondToApproval,
     syncOpenTabs
   };

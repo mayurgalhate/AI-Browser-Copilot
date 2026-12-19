@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"time"
@@ -8,31 +9,66 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// SessionGuard enforces at most one active agent execution per session_id.
+type activeExecution struct {
+	requestID string
+	cancel    context.CancelFunc
+}
+
+// SessionGuard enforces at most one active agent execution per session_id
+// and supports request-ID-verified cancellation.
 type SessionGuard struct {
 	mu     sync.Mutex
-	active map[string]struct{}
+	active map[string]activeExecution
 }
 
 func NewSessionGuard() *SessionGuard {
-	return &SessionGuard{active: make(map[string]struct{})}
+	return &SessionGuard{active: make(map[string]activeExecution)}
 }
 
 var GlobalSessionGuard = NewSessionGuard()
 
 func (g *SessionGuard) TryAcquire(sessionID string) bool {
+	return g.TryAcquireWithCancel(sessionID, "", nil)
+}
+
+func (g *SessionGuard) TryAcquireWithCancel(sessionID, requestID string, cancel context.CancelFunc) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if _, busy := g.active[sessionID]; busy {
 		return false
 	}
-	g.active[sessionID] = struct{}{}
+	g.active[sessionID] = activeExecution{requestID: requestID, cancel: cancel}
+	return true
+}
+
+func (g *SessionGuard) Cancel(sessionID, requestID string) bool {
+	g.mu.Lock()
+	entry, busy := g.active[sessionID]
+	g.mu.Unlock()
+	if !busy || entry.cancel == nil {
+		return false
+	}
+	if requestID != "" && entry.requestID != "" && entry.requestID != requestID {
+		return false
+	}
+	entry.cancel()
 	return true
 }
 
 func (g *SessionGuard) Release(sessionID string) {
+	g.ReleaseRequest(sessionID, "")
+}
+
+func (g *SessionGuard) ReleaseRequest(sessionID, requestID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	entry, busy := g.active[sessionID]
+	if !busy {
+		return
+	}
+	if requestID != "" && entry.requestID != "" && entry.requestID != requestID {
+		return
+	}
 	delete(g.active, sessionID)
 }
 

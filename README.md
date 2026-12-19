@@ -164,6 +164,8 @@ PORT=               # HTTP/WebSocket server port (default: 8080)
 
 > **Deployment scope:** The current architecture targets a **single trusted user** (shared `API_AUTH_TOKEN` identity) and a **single backend instance** (in-memory WebSocket connection registry, rate limiter, and session guard).
 
+> **Streaming & Slow-Client Policy:** WebSocket streaming uses a bounded per-request buffer (`64` chunks / `16 KiB` max). For slow clients, overflow `stream_delta` chunks are dropped without blocking the LLM stream, and `stream_end` always delivers the authoritative full response text. Write failures or `5s` write timeouts abort the stream and cancel execution.
+
 ---
 
 ## Testing

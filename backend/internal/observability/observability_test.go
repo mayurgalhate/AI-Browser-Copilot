@@ -70,3 +70,19 @@ func TestMetrics_ConcurrentRecordingAndBoundedErrors(t *testing.T) {
 		t.Fatalf("unexpected API error counts: %+v", snap.APIErrors)
 	}
 }
+
+func TestMetrics_TTFTAndStreamingMetrics(t *testing.T) {
+	m := NewMetrics()
+	m.RecordTTFT(40 * time.Millisecond)
+	m.RecordTTFT(60 * time.Millisecond)
+	m.RecordStreamingFallback()
+	m.RecordStreamError()
+
+	snap := m.Snapshot()
+	if snap.LLM.TTFTCount != 2 || snap.LLM.AvgTTFTMs != 50 {
+		t.Fatalf("expected TTFT count=2 avg=50ms, got count=%d avg=%v", snap.LLM.TTFTCount, snap.LLM.AvgTTFTMs)
+	}
+	if snap.LLM.StreamingFallbacks != 1 || snap.LLM.StreamErrors != 1 {
+		t.Fatalf("expected fallbacks=1 streamErrors=1, got %+v", snap.LLM)
+	}
+}

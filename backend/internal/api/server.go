@@ -134,6 +134,24 @@ func (s *Server) SendToBrowser(sessionID string, msg []byte) error {
 	return client.Conn.WriteMessage(websocket.TextMessage, msg)
 }
 
+func (s *Server) writeWSJSON(sessionID string, payload any) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	s.clientsMu.Lock()
+	client, ok := s.clients[sessionID]
+	s.clientsMu.Unlock()
+	if !ok {
+		return errors.New("websocket client not connected")
+	}
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	_ = client.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	defer func() { _ = client.Conn.SetWriteDeadline(time.Time{}) }()
+	return client.Conn.WriteMessage(websocket.TextMessage, data)
+}
+
 func (s *Server) HealthHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
@@ -378,53 +396,110 @@ func (s *Server) WsHandler(c *gin.Context) {
 			break
 		}
 
-		var appr brtools.ApprovalResponse
-		if err := json.Unmarshal(message, &appr); err == nil && appr.Type == "approval_response" && appr.RequestID != "" {
-			s.toolsMgr.ResolveApproval(sessionID, appr.RequestID, appr.Approved)
-			continue
+		var envelope struct {
+			Type      string `json:"type"`
+			RequestID string `json:"request_id"`
+			Text      string `json:"text"`
+			Approved  bool   `json:"approved"`
+			Result    string `json:"result"`
+		}
+		var query string
+		var reqID string
+
+		if err := json.Unmarshal(message, &envelope); err == nil && (envelope.Type != "" || envelope.RequestID != "") {
+			switch envelope.Type {
+			case "approval_response":
+				if envelope.RequestID != "" {
+					s.toolsMgr.ResolveApproval(sessionID, envelope.RequestID, envelope.Approved)
+				}
+				continue
+			case "cancel_request":
+				s.guard.Cancel(sessionID, envelope.RequestID)
+				continue
+			case "chat":
+				query = envelope.Text
+				reqID = envelope.RequestID
+			default:
+				if envelope.RequestID != "" {
+					s.toolsMgr.ResolveAction(sessionID, envelope.RequestID, envelope.Result)
+					continue
+				}
+				query = string(message)
+			}
+		} else {
+			query = string(message)
 		}
 
-		var resp brtools.ActionResponse
-		if err := json.Unmarshal(message, &resp); err == nil && resp.RequestID != "" {
-			s.toolsMgr.ResolveAction(sessionID, resp.RequestID, resp.Result)
+		if strings.TrimSpace(query) == "" {
 			continue
 		}
 
 		if !s.rateLimiter.Allow(rateLimitKey(clientID, c.Request)) {
 			s.metrics.RecordAPIError("ws")
-			client.mu.Lock()
-			_ = client.Conn.WriteMessage(websocket.TextMessage, []byte("⚠️ Rate limit exceeded. Please wait a moment before sending another message."))
-			client.mu.Unlock()
+			_ = s.writeWSJSON(sessionID, StreamEvent{
+				Type:      "stream_error",
+				RequestID: reqID,
+				Error:     "Rate limit exceeded. Please wait a moment before sending another message.",
+			})
 			continue
 		}
 
-		if !s.guard.TryAcquire(sessionID) {
-			s.metrics.RecordAPIError("ws")
-			client.mu.Lock()
-			_ = client.Conn.WriteMessage(websocket.TextMessage, []byte("⚠️ Please wait: previous request is still running for this session."))
-			client.mu.Unlock()
-			continue
-		}
-
-		msgStr := string(message)
-		go func(query string) {
-			defer s.guard.Release(sessionID)
-
+		if reqID == "" || !validSessionIDRe.MatchString(reqID) {
 			var b [8]byte
 			_, _ = rand.Read(b[:])
-			msgCtx := observability.WithRequestID(connCtx, "ws_"+hex.EncodeToString(b[:]))
+			reqID = "ws_" + hex.EncodeToString(b[:])
+		}
 
-			res, err := s.agentSvc.RunAgent(msgCtx, sessionID, query)
+		msgCtx, cancelMsg := context.WithCancel(observability.WithRequestID(connCtx, reqID))
+		if !s.guard.TryAcquireWithCancel(sessionID, reqID, cancelMsg) {
+			cancelMsg()
+			s.metrics.RecordAPIError("ws")
+			_ = s.writeWSJSON(sessionID, StreamEvent{
+				Type:      "stream_error",
+				RequestID: reqID,
+				Error:     "Please wait: previous request is still running for this session.",
+			})
+			continue
+		}
 
-			client.mu.Lock()
-			defer client.mu.Unlock()
-			if err != nil {
-				s.metrics.RecordAPIError("ws")
-				observability.LoggerFromContext(msgCtx).Error("Agent execution error", "error", err)
-				_ = client.Conn.WriteMessage(websocket.TextMessage, []byte("⚠️ Error: "+err.Error()))
+		if err := s.writeWSJSON(sessionID, StreamEvent{Type: "stream_start", RequestID: reqID}); err != nil {
+			cancelMsg()
+			s.guard.ReleaseRequest(sessionID, reqID)
+			continue
+		}
+
+		ss := newStreamSession(
+			reqID,
+			defaultMaxStreamChunks,
+			defaultMaxStreamBytes,
+			func(ev StreamEvent) error { return s.writeWSJSON(sessionID, ev) },
+			cancelMsg,
+			s.metrics,
+		)
+
+		go func(q, id string) {
+			defer cancelMsg()
+			defer s.guard.ReleaseRequest(sessionID, id)
+
+			res, err := s.agentSvc.RunAgentStream(msgCtx, sessionID, q, func(delta string) {
+				ss.Enqueue(delta)
+			})
+
+			if connCtx.Err() != nil {
+				ss.Finish("stream_cancelled", "", "")
 				return
 			}
-			_ = client.Conn.WriteMessage(websocket.TextMessage, []byte(res))
-		}(msgStr)
+			if err != nil {
+				if errors.Is(err, context.Canceled) || msgCtx.Err() != nil {
+					ss.Finish("stream_cancelled", "", "")
+					return
+				}
+				s.metrics.RecordAPIError("ws")
+				observability.LoggerFromContext(msgCtx).Error("Agent execution error", "error", err)
+				ss.Finish("stream_error", "", err.Error())
+				return
+			}
+			ss.Finish("stream_end", res, "")
+		}(query, reqID)
 	}
 }

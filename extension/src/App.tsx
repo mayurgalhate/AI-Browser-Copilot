@@ -4,7 +4,19 @@ import { useCopilotChat } from './hooks/useCopilotChat';
 declare const chrome: any;
 
 function App() {
-  const { messages, wsStatus, pendingApproval, isSyncingTabs, addMessage, respondToApproval, syncOpenTabs } = useCopilotChat();
+  const {
+    messages,
+    wsStatus,
+    pendingApproval,
+    isSyncingTabs,
+    activeRequestID,
+    addMessage,
+    startStreamRequest,
+    clearActiveRequest,
+    cancelActiveStream,
+    respondToApproval,
+    syncOpenTabs
+  } = useCopilotChat();
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'ask' | 'act'>('ask');
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -27,23 +39,28 @@ function App() {
         payload = `[ASK MODE] ${payload}`;
       }
 
-      addMessage({ id: Date.now().toString(), sender: 'user', text: input });
+      const requestID = `req_${crypto.randomUUID()}`;
+      addMessage({ id: `user_${requestID}`, sender: 'user', text: input });
+      startStreamRequest(requestID);
       setInput('');
 
       try {
-        chrome.runtime.sendMessage({ type: "SEND_CHAT", text: payload }, (response: any) => {
+        chrome.runtime.sendMessage({ type: "SEND_CHAT", request_id: requestID, text: payload }, (response: any) => {
           if (chrome.runtime.lastError) {
             console.warn("Background script not ready yet", chrome.runtime.lastError);
-            addMessage({ id: Date.now().toString(), sender: 'system', text: '⚠️ Connection Error: Background script not ready.' });
+            clearActiveRequest(requestID);
+            addMessage({ id: `err_${requestID}`, sender: 'system', text: '⚠️ Connection Error: Background script not ready.' });
             return;
           }
           if (!response || !response.success) {
-            addMessage({ id: Date.now().toString(), sender: 'system', text: '⚠️ Connection Error: ' + (response?.error || 'Unknown') });
+            clearActiveRequest(requestID);
+            addMessage({ id: `err_${requestID}`, sender: 'system', text: '⚠️ Connection Error: ' + (response?.error || 'Unknown') });
           }
         });
       } catch (e) {
         console.warn("Message sending failed", e);
-        addMessage({ id: Date.now().toString(), sender: 'system', text: '⚠️ Extension Context Invalidated. Please reload.' });
+        clearActiveRequest(requestID);
+        addMessage({ id: `err_${requestID}`, sender: 'system', text: '⚠️ Extension Context Invalidated. Please reload.' });
       }
     });
   };
@@ -180,15 +197,27 @@ function App() {
             className="flex-1 bg-transparent border-none outline-none text-[13px] px-3 py-1.5 text-white placeholder:text-slate-500"
             disabled={wsStatus !== 'connected'}
           />
-          <button 
-            onClick={sendMessage} 
-            disabled={!input.trim() || wsStatus !== 'connected'}
-            className="w-8 h-8 rounded-full bg-indigo-500 text-white flex items-center justify-center hover:bg-indigo-400 disabled:opacity-50 disabled:hover:bg-indigo-500 transition-colors flex-shrink-0 shadow-lg shadow-indigo-500/20"
-          >
-            <svg className="w-4 h-4 ml-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
-            </svg>
-          </button>
+          {activeRequestID ? (
+            <button
+              onClick={cancelActiveStream}
+              title="Stop generation"
+              className="w-8 h-8 rounded-full bg-rose-600 text-white flex items-center justify-center hover:bg-rose-500 transition-colors flex-shrink-0 shadow-lg shadow-rose-500/20"
+            >
+              <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
+                <rect x="6" y="6" width="12" height="12" rx="2" />
+              </svg>
+            </button>
+          ) : (
+            <button
+              onClick={sendMessage}
+              disabled={!input.trim() || wsStatus !== 'connected'}
+              className="w-8 h-8 rounded-full bg-indigo-500 text-white flex items-center justify-center hover:bg-indigo-400 disabled:opacity-50 disabled:hover:bg-indigo-500 transition-colors flex-shrink-0 shadow-lg shadow-indigo-500/20"
+            >
+              <svg className="w-4 h-4 ml-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
     </div>
