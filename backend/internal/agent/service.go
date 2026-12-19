@@ -89,7 +89,8 @@ func (s *Service) RunAgentStream(ctx context.Context, sessionID, query string, o
 	}
 
 	reqStart := time.Now()
-	canSafeStream := onChunk != nil && caps.SupportsStreaming && caps.SupportsOpenAIFunctions
+	isActMode := strings.HasPrefix(query, "[ACT MODE]")
+	canSafeStream := onChunk != nil && caps.SupportsStreaming && caps.SupportsOpenAIFunctions && !isActMode
 	if onChunk != nil && !canSafeStream {
 		s.metrics.RecordStreamingFallback()
 	}
