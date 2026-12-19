@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestCreateBrowserTools(t *testing.T) {
@@ -206,4 +208,96 @@ func TestSessionManager_ApprovalApprovedAndRejected(t *testing.T) {
 	if actionDispatched {
 		t.Fatal("expected rejected action NOT to be dispatched to browser")
 	}
+}
+
+func TestNormalizeToolInput(t *testing.T) {
+	if got := normalizeToolInput(`{"__arg1": "https://example.com"}`); got != "https://example.com" {
+		t.Fatalf("expected unwrapped URL, got %q", got)
+	}
+	if got := normalizeToolInput(`{"__arg1": "123|hello"}`); got != "123|hello" {
+		t.Fatalf("expected unwrapped pipe input, got %q", got)
+	}
+	if got := normalizeToolInput(`https://raw.example.com`); got != "https://raw.example.com" {
+		t.Fatalf("expected raw string preserved, got %q", got)
+	}
+}
+
+func TestBrowserTool_CallWithArg1Wrapper(t *testing.T) {
+	orig := GlobalSessionManager
+	defer func() { GlobalSessionManager = orig }()
+
+	sm := &SessionManager{
+		PendingActions:   make(map[string]chan string),
+		PendingApprovals: make(map[string]chan bool),
+		RequireApproval:  false,
+	}
+	sm.SendToBrowser = func(_ string, msg []byte) error {
+		var req ActionRequest
+		if err := json.Unmarshal(msg, &req); err != nil {
+			return err
+		}
+		if req.Action != "fill_input" || req.Target != "input-1" || req.Value != "hello" {
+			t.Errorf("unexpected action payload: %+v", req)
+		}
+		go sm.ResolveAction(req.RequestID, "filled")
+		return nil
+	}
+	GlobalSessionManager = sm
+
+	tool := &BrowserTool{
+		NameDesc:   "fill_input",
+		SessionID:  "sess-wrap",
+		ActionType: "fill_input",
+	}
+	res, err := tool.Call(context.Background(), `{"__arg1": "input-1|hello"}`)
+	if err != nil {
+		t.Fatalf("Call returned error: %v", err)
+	}
+	if res != "filled" {
+		t.Fatalf("expected 'filled', got %q", res)
+	}
+}
+
+func TestSessionManager_ContextCancellation(t *testing.T) {
+	// 1. Cancel while waiting for browser action response
+	sm := &SessionManager{
+		PendingActions:   make(map[string]chan string),
+		PendingApprovals: make(map[string]chan bool),
+		RequireApproval:  false,
+		SendToBrowser:    func(_ string, _ []byte) error { return nil },
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err := sm.DispatchActionCtx(ctx, "sess-cancel", "extract_content", "body", "")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	sm.mu.Lock()
+	if len(sm.PendingActions) != 0 {
+		sm.mu.Unlock()
+		t.Fatalf("expected PendingActions cleanup on cancel, got %d", len(sm.PendingActions))
+	}
+	sm.mu.Unlock()
+
+	// 2. Cancel while waiting for user approval
+	smAppr := &SessionManager{
+		PendingActions:   make(map[string]chan string),
+		PendingApprovals: make(map[string]chan bool),
+		RequireApproval:  true,
+		SendToBrowser:    func(_ string, _ []byte) error { return nil },
+	}
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel2()
+
+	_, err = smAppr.DispatchActionCtx(ctx2, "sess-cancel", "click", "btn-1", "")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded on approval, got %v", err)
+	}
+	smAppr.mu.Lock()
+	if len(smAppr.PendingApprovals) != 0 {
+		smAppr.mu.Unlock()
+		t.Fatalf("expected PendingApprovals cleanup on cancel, got %d", len(smAppr.PendingApprovals))
+	}
+	smAppr.mu.Unlock()
 }

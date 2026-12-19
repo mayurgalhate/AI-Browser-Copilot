@@ -79,7 +79,10 @@ func WsHandler(c *gin.Context) {
 
 	slog.Info("🟢 React Extension Connected!", "session_id", sessionID)
 
+	connCtx, cancelConn := context.WithCancel(context.Background())
+
 	defer func() {
+		cancelConn()
 		clientsMu.Lock()
 		delete(clients, sessionID)
 		clientsMu.Unlock()
@@ -131,7 +134,7 @@ func WsHandler(c *gin.Context) {
 			slog.Info("Received WS chat message", "msg", msgStr)
 			
 			go func(query string) {
-				res, err := agent.RunAgent(context.Background(), sessionID, query)
+				res, err := agent.RunAgent(connCtx, sessionID, query)
 				
 				client.mu.Lock()
 				defer client.mu.Unlock()
