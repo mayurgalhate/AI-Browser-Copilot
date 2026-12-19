@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/joho/godotenv"
 )
@@ -25,9 +26,13 @@ type Config struct {
 	GroqBaseURL string
 	GroqModel   string
 
-	DBURL    string
-	RedisURL string
-	Port     string
+	DBURL             string
+	DBMaxOpenConns    int
+	DBMaxIdleConns    int
+	DBConnMaxLifetime time.Duration
+	RedisURL          string
+	RedisPoolSize     int
+	Port              string
 }
 
 var AppConfig *Config
@@ -41,21 +46,34 @@ func LoadConfig() {
 	groqURL := getEnvOrDefault("GROQ_BASE_URL", "https://api.groq.com/openai/v1")
 	groqModel := getEnvOrDefault("GROQ_MODEL", "openai/gpt-oss-120b")
 
+	// Pool defaults are configurable starting points, not benchmark-derived.
+	dbMaxOpen := parseIntEnv("DB_MAX_OPEN_CONNS", 25)
+	dbMaxIdle := parseIntEnv("DB_MAX_IDLE_CONNS", 10)
+	if dbMaxIdle > dbMaxOpen {
+		dbMaxIdle = dbMaxOpen
+	}
+	dbConnLife := parseDurationEnv("DB_CONN_MAX_LIFETIME", 5*time.Minute)
+	redisPool := parseIntEnv("REDIS_POOL_SIZE", 25)
+
 	AppConfig = &Config{
-		AppEnv:         appEnv,
-		APIAuthToken:   strings.TrimSpace(os.Getenv("API_AUTH_TOKEN")),
-		AllowedOrigins: parseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"), appEnv),
-		RateLimitRPM:   parseIntEnv("RATE_LIMIT_RPM", 60),
-		LLMProvider:    provider,
-		LLMAPIKey:      resolveAPIKey(provider, groqKey),
-		LLMBaseURL:     resolveBaseURL(provider, groqURL),
-		LLMModel:       resolveModel(provider, groqModel),
-		GroqAPIKey:     groqKey,
-		GroqBaseURL:    groqURL,
-		GroqModel:      groqModel,
-		DBURL:          getEnvOrDefault("DB_URL", "postgres://user:password@localhost:5432/copilot?sslmode=disable"),
-		RedisURL:       getEnvOrDefault("REDIS_URL", "localhost:6379"),
-		Port:           getEnvOrDefault("PORT", "8080"),
+		AppEnv:            appEnv,
+		APIAuthToken:      strings.TrimSpace(os.Getenv("API_AUTH_TOKEN")),
+		AllowedOrigins:    parseAllowedOrigins(os.Getenv("ALLOWED_ORIGINS"), appEnv),
+		RateLimitRPM:      parseIntEnv("RATE_LIMIT_RPM", 60),
+		LLMProvider:       provider,
+		LLMAPIKey:         resolveAPIKey(provider, groqKey),
+		LLMBaseURL:        resolveBaseURL(provider, groqURL),
+		LLMModel:          resolveModel(provider, groqModel),
+		GroqAPIKey:        groqKey,
+		GroqBaseURL:       groqURL,
+		GroqModel:         groqModel,
+		DBURL:             getEnvOrDefault("DB_URL", "postgres://user:password@localhost:5432/copilot?sslmode=disable"),
+		DBMaxOpenConns:    dbMaxOpen,
+		DBMaxIdleConns:    dbMaxIdle,
+		DBConnMaxLifetime: dbConnLife,
+		RedisURL:          getEnvOrDefault("REDIS_URL", "localhost:6379"),
+		RedisPoolSize:     redisPool,
+		Port:              getEnvOrDefault("PORT", "8080"),
 	}
 
 	if AppConfig.LLMAPIKey == "" && AppConfig.LLMProvider != "ollama" {
@@ -145,6 +163,18 @@ func parseIntEnv(key string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+func parseDurationEnv(key string, fallback time.Duration) time.Duration {
+	val := strings.TrimSpace(os.Getenv(key))
+	if val == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(val)
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
 }
 
 func parseAllowedOrigins(raw, appEnv string) []string {
