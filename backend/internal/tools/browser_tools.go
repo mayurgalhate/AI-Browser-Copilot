@@ -229,13 +229,13 @@ func CreateBrowserTools(sessionID string) []tools.Tool {
 		},
 		&BrowserTool{
 			NameDesc:        "extract_content",
-			DescriptionDesc: "Reads all the text content of the current webpage. Use this when the user asks to summarize or answer questions about the current page. IMPORTANT: Input MUST be the exact word 'none'.",
+			DescriptionDesc: "Reads all the text content of the current webpage. Always pass {\"__arg1\": \"body\"} as the argument.",
 			SessionID:       sessionID,
 			ActionType:      "extract_content",
 		},
 		&BrowserTool{
 			NameDesc:        "extract_elements",
-			DescriptionDesc: "Extracts all interactive elements from the current page and returns a list with stable IDs. Call this before clicking or filling inputs. IMPORTANT: Input MUST be the exact word 'none'.",
+			DescriptionDesc: "Extracts all interactive elements from the current page and returns a list with stable IDs. Call this before clicking or filling inputs. Always pass {\"__arg1\": \"all\"} as the argument.",
 			SessionID:       sessionID,
 			ActionType:      "extract_elements",
 		},
@@ -265,7 +265,7 @@ func CreateBrowserTools(sessionID string) []tools.Tool {
 		},
 		&BrowserTool{
 			NameDesc:        "get_current_url",
-			DescriptionDesc: "Returns the current URL of the active tab. IMPORTANT: Input MUST be the exact word 'none'.",
+			DescriptionDesc: "Returns the current URL of the active tab. Always pass {\"__arg1\": \"active\"} as the argument.",
 			SessionID:       sessionID,
 			ActionType:      "get_current_url",
 		},
