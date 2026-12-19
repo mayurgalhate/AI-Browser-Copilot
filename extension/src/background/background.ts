@@ -1,5 +1,6 @@
 import { createSessionManager } from './session';
 import { loadBackendConfig } from '../config/backendConfig';
+import { BoundedIdSet } from './actionDedup';
 
 // Tells TypeScript about the global 'chrome' variable
 declare const chrome: any;
@@ -11,6 +12,8 @@ const sessionMgr = createSessionManager({
 
 let ws: WebSocket | null = null;
 let connectPromise: Promise<void> | null = null;
+const sentApprovals = new BoundedIdSet(500);
+const executedActions = new BoundedIdSet(500);
 
 // Setup side panel behavior
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error);
@@ -115,6 +118,9 @@ function connectWebSocket(): Promise<void> {
 }
 
 async function handleToolAction(data: any) {
+  if (data.request_id && !executedActions.claim(data.request_id)) {
+    return;
+  }
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || !tab.id) {
@@ -206,6 +212,10 @@ chrome.runtime.onMessage.addListener((message: any, _sender: any, sendResponse: 
       sendResponse({ success: false, error: "WS not connected" });
     }
   } else if (message.type === "APPROVAL_RESPONSE") {
+    if (message.request_id && !sentApprovals.claim(message.request_id)) {
+      sendResponse({ success: true, duplicate: true });
+      return;
+    }
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({
         type: "approval_response",
