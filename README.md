@@ -114,6 +114,26 @@ npm run build
 
 ---
 
+## Usage Guide
+
+1. Open any webpage and click the **AI Browser Copilot** extension icon to open the sidebar.
+2. Check the status indicator shows **Online** (connected to `ws://localhost:8080/ws`).
+3. Pick a mode and type a prompt:
+   * **Ask mode:** `"Summarize this page"` or `"What are the main takeaways from the article I saved earlier?"`
+   * **Act mode:** `"Open youtube.com"`, `"Scroll down"`, or `"Fill the search box with Go concurrency and press submit"`
+4. To save a page into `pgvector` for later Ask-mode recall:
+   ```bash
+   curl -X POST http://localhost:8080/remember \
+     -H "Content-Type: application/json" \
+     -d '{"url":"https://example.com","title":"Example","content":"Page text here"}'
+   ```
+5. To reset a chat session in Redis:
+   ```bash
+   curl -X DELETE http://localhost:8080/history/default_session
+   ```
+
+---
+
 ## Configuration
 
 ### Environment Variables (`.env`)
