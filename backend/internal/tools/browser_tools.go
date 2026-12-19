@@ -85,6 +85,10 @@ func logBrowserAction(sessionID, action, target, value, status string) {
 }
 
 func (s *SessionManager) RequestApproval(sessionID, action, target, value string) (bool, error) {
+	return s.RequestApprovalCtx(context.Background(), sessionID, action, target, value)
+}
+
+func (s *SessionManager) RequestApprovalCtx(ctx context.Context, sessionID, action, target, value string) (bool, error) {
 	if s.SendToBrowser == nil {
 		return false, fmt.Errorf("no browser connection available")
 	}
@@ -117,6 +121,11 @@ func (s *SessionManager) RequestApproval(sessionID, action, target, value string
 	select {
 	case approved := <-ch:
 		return approved, nil
+	case <-ctx.Done():
+		s.mu.Lock()
+		delete(s.PendingApprovals, requestID)
+		s.mu.Unlock()
+		return false, ctx.Err()
 	case <-time.After(approvalTimeout):
 		s.mu.Lock()
 		delete(s.PendingApprovals, requestID)
@@ -136,15 +145,23 @@ func (s *SessionManager) ResolveApproval(requestID string, approved bool) {
 }
 
 func (s *SessionManager) DispatchAction(sessionID, action, target, value string) (string, error) {
+	return s.DispatchActionCtx(context.Background(), sessionID, action, target, value)
+}
+
+func (s *SessionManager) DispatchActionCtx(ctx context.Context, sessionID, action, target, value string) (string, error) {
 	if s.SendToBrowser == nil {
 		return "", fmt.Errorf("no browser connection available")
 	}
 
 	if s.RequireApproval && RequiresApproval(action) {
 		logBrowserAction(sessionID, action, target, value, "pending")
-		approved, err := s.RequestApproval(sessionID, action, target, value)
+		approved, err := s.RequestApprovalCtx(ctx, sessionID, action, target, value)
 		if err != nil {
-			logBrowserAction(sessionID, action, target, value, "timeout")
+			status := "timeout"
+			if ctx.Err() != nil {
+				status = "cancelled"
+			}
+			logBrowserAction(sessionID, action, target, value, status)
 			return "", err
 		}
 		if !approved {
@@ -180,11 +197,16 @@ func (s *SessionManager) DispatchAction(sessionID, action, target, value string)
 		return "", err
 	}
 
-	// Wait for response or timeout
+	// Wait for response, context cancellation, or timeout
 	select {
 	case res := <-ch:
 		logBrowserAction(sessionID, action, target, value, "executed")
 		return res, nil
+	case <-ctx.Done():
+		s.mu.Lock()
+		delete(s.PendingActions, requestID)
+		s.mu.Unlock()
+		return "", ctx.Err()
 	case <-time.After(actionTimeout):
 		s.mu.Lock()
 		delete(s.PendingActions, requestID)
@@ -213,12 +235,28 @@ type BrowserTool struct {
 
 func (t *BrowserTool) Name() string        { return t.NameDesc }
 func (t *BrowserTool) Description() string { return t.DescriptionDesc }
-func (t *BrowserTool) Call(ctx context.Context, input string) (string, error) {
-	if t.ActionType == "fill_input" && strings.Contains(input, "|") {
-		parts := strings.SplitN(input, "|", 2)
-		return GlobalSessionManager.DispatchAction(t.SessionID, t.ActionType, strings.TrimSpace(parts[0]), parts[1])
+// normalizeToolInput unwraps {"__arg1": "..."} when a ReAct model echoes the OpenAI schema,
+// while preserving raw string inputs.
+func normalizeToolInput(input string) string {
+	trimmed := strings.TrimSpace(input)
+	if strings.HasPrefix(trimmed, "{") {
+		var wrapper struct {
+			Arg1 *string `json:"__arg1"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &wrapper); err == nil && wrapper.Arg1 != nil {
+			return *wrapper.Arg1
+		}
 	}
-	return GlobalSessionManager.DispatchAction(t.SessionID, t.ActionType, input, "")
+	return input
+}
+
+func (t *BrowserTool) Call(ctx context.Context, input string) (string, error) {
+	normalized := normalizeToolInput(input)
+	if t.ActionType == "fill_input" && strings.Contains(normalized, "|") {
+		parts := strings.SplitN(normalized, "|", 2)
+		return GlobalSessionManager.DispatchActionCtx(ctx, t.SessionID, t.ActionType, strings.TrimSpace(parts[0]), parts[1])
+	}
+	return GlobalSessionManager.DispatchActionCtx(ctx, t.SessionID, t.ActionType, normalized, "")
 }
 
 // CreateBrowserTools returns a list of tools for the LangChain agent
