@@ -101,10 +101,70 @@ chrome.runtime.onMessage.addListener((message: any, _sender: any, sendResponse: 
     } else {
       sendResponse({ success: false, error: "WS not connected" });
     }
+  } else if (message.type === "SYNC_TABS") {
+    syncOpenTabs(sendResponse);
+    return true; // Keep message channel open for async response
   } else if (message.type === "GET_WS_STATUS") {
     sendResponse({ status: ws?.readyState === WebSocket.OPEN ? "connected" : "disconnected" });
   }
 });
+
+async function syncOpenTabs(sendResponse: (resp: any) => void) {
+  try {
+    const tabs = await chrome.tabs.query({ currentWindow: true });
+    const extracted: { url: string; title: string; content: string }[] = [];
+
+    for (const tab of tabs) {
+      if (!tab.id || !tab.url || tab.incognito) continue;
+      if (
+        tab.url.startsWith("chrome://") ||
+        tab.url.startsWith("chrome-extension://") ||
+        tab.url.startsWith("edge://") ||
+        tab.url.startsWith("about:")
+      ) {
+        continue;
+      }
+
+      try {
+        const res = await chrome.tabs.sendMessage(tab.id, {
+          type: "EXECUTE_ACTION",
+          action: "extract_content"
+        });
+        if (res && res.result && !res.result.startsWith("Error:")) {
+          extracted.push({
+            url: tab.url,
+            title: tab.title || tab.url,
+            content: res.result
+          });
+        }
+      } catch {
+        // Content script may not be injected on tabs opened before extension reload
+      }
+    }
+
+    if (extracted.length === 0) {
+      sendResponse({ success: true, indexed: 0, skipped: 0 });
+      return;
+    }
+
+    const resp = await fetch("http://localhost:8080/remember/batch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionID, tabs: extracted })
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text();
+      sendResponse({ success: false, error: errText });
+      return;
+    }
+
+    const data = await resp.json();
+    sendResponse({ success: true, indexed: data.indexed ?? 0, skipped: data.skipped ?? 0 });
+  } catch (err: any) {
+    sendResponse({ success: false, error: err.message });
+  }
+}
 
 // Initialize connection
 connectWebSocket();

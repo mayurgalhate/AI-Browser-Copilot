@@ -7,6 +7,7 @@ export function useCopilotChat() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [wsStatus, setWsStatus] = useState<'connected' | 'disconnected' | 'connecting'>('connecting');
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
+  const [isSyncingTabs, setIsSyncingTabs] = useState(false);
 
   useEffect(() => {
     try {
@@ -65,11 +66,34 @@ export function useCopilotChat() {
     ]);
   };
 
+  const syncOpenTabs = () => {
+    if (isSyncingTabs) return;
+    setIsSyncingTabs(true);
+    chrome.runtime.sendMessage({ type: "SYNC_TABS" }, (response: any) => {
+      setIsSyncingTabs(false);
+      if (chrome.runtime.lastError || !response || !response.success) {
+        const err = chrome.runtime.lastError?.message || response?.error || 'Failed to sync tabs';
+        setMessages(prev => [...prev, { id: Date.now().toString(), sender: 'system', text: `⚠️ Tab Sync Error: ${err}` }]);
+        return;
+      }
+      setMessages(prev => [
+        ...prev,
+        {
+          id: Date.now().toString(),
+          sender: 'system',
+          text: `📚 Synced ${response.indexed} tab(s) into memory (${response.skipped} unchanged)`
+        }
+      ]);
+    });
+  };
+
   return {
     messages,
     wsStatus,
     pendingApproval,
+    isSyncingTabs,
     addMessage,
-    respondToApproval
+    respondToApproval,
+    syncOpenTabs
   };
 }

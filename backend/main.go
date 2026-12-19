@@ -37,6 +37,7 @@ func main() {
 	r.GET("/ws", api.WsHandler)
 	r.POST("/chat", api.ChatHandler)
 	r.POST("/remember", api.RememberHandler)
+	r.POST("/remember/batch", api.RememberBatchHandler)
 	r.DELETE("/history/:session_id", api.HistoryClearHandler)
 
 	srv := &http.Server{

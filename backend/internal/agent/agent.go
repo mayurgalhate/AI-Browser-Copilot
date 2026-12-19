@@ -101,7 +101,7 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 
 	augmentedQuery := query
 	if strings.HasPrefix(query, "[ASK MODE]") {
-		if ragDocs, ragErr := SearchRelevantPages(ctx, strings.TrimPrefix(query, "[ASK MODE]"), 3); ragErr == nil && len(ragDocs) > 0 {
+		if ragDocs, ragErr := SearchRelevantPagesForSession(ctx, sessionID, strings.TrimPrefix(query, "[ASK MODE]"), 3); ragErr == nil && len(ragDocs) > 0 {
 			augmentedQuery = fmt.Sprintf("%s\n\n[Relevant Browsing History Context]:\n%s", query, strings.Join(ragDocs, "\n---\n"))
 		}
 	}
