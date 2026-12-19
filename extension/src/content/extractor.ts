@@ -1,8 +1,14 @@
+const MAX_ELEMENTS = 60;
+const MAX_TEXT_LEN = 50;
+
 export function extractInteractiveElements(): string {
   const elements = document.querySelectorAll('button, a, input, select, textarea');
   const result: any[] = [];
-  
-  elements.forEach((el, index) => {
+
+  for (let index = 0; index < elements.length; index++) {
+    if (result.length >= MAX_ELEMENTS) break;
+
+    const el = elements[index];
     // Make sure the element is visible
     const rect = el.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
@@ -12,15 +18,25 @@ export function extractInteractiveElements(): string {
         stableId = `copilot-el-${index}`;
         el.setAttribute('data-copilot-id', stableId);
       }
-      
+
+      const rawText = (
+        (el as HTMLElement).innerText ||
+        (el as HTMLInputElement).value ||
+        el.getAttribute('aria-label') ||
+        el.getAttribute('placeholder') ||
+        'unnamed'
+      ).trim();
+
+      const text = rawText.length > MAX_TEXT_LEN ? rawText.slice(0, MAX_TEXT_LEN) + '…' : rawText;
+
       result.push({
         id: stableId,
         tag: el.tagName.toLowerCase(),
-        text: (el as HTMLElement).innerText || (el as HTMLInputElement).value || el.getAttribute('aria-label') || 'unnamed',
+        text,
         type: el.getAttribute('type') || undefined
       });
     }
-  });
+  }
 
   return JSON.stringify(result);
 }
