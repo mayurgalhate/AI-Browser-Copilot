@@ -223,7 +223,7 @@ func CreateBrowserTools(sessionID string) []tools.Tool {
 	return []tools.Tool{
 		&BrowserTool{
 			NameDesc:        "navigate",
-			DescriptionDesc: "Useful for navigating to a specific URL. Input should be the full URL.",
+			DescriptionDesc: "Navigates to a specific URL. Pass {\"__arg1\": \"https://example.com\"}.",
 			SessionID:       sessionID,
 			ActionType:      "navigate",
 		},
@@ -241,25 +241,25 @@ func CreateBrowserTools(sessionID string) []tools.Tool {
 		},
 		&BrowserTool{
 			NameDesc:        "click_element",
-			DescriptionDesc: "Clicks an element on the page. Input must be the stable ID obtained from extract_elements.",
+			DescriptionDesc: "Clicks an element on the page. Pass {\"__arg1\": \"<stable_id>\"} using an ID from extract_elements.",
 			SessionID:       sessionID,
 			ActionType:      "click",
 		},
 		&BrowserTool{
 			NameDesc:        "fill_input",
-			DescriptionDesc: "Fills a text input. Input format should be a JSON string with 'id' (from extract_elements) and 'value'. Example: {\"id\":\"123\", \"value\":\"test\"}",
+			DescriptionDesc: "Fills a text input. Pass {\"__arg1\": \"{\\\"id\\\":\\\"123\\\", \\\"value\\\":\\\"test\\\"}\"} as a JSON string inside __arg1.",
 			SessionID:       sessionID,
 			ActionType:      "fill_input",
 		},
 		&BrowserTool{
 			NameDesc:        "scroll",
-			DescriptionDesc: "Scrolls the page. Input MUST be one of: 'down', 'up', 'top', 'bottom'.",
+			DescriptionDesc: "Scrolls the page. Pass {\"__arg1\": \"down\"} (one of: down, up, top, bottom).",
 			SessionID:       sessionID,
 			ActionType:      "scroll",
 		},
 		&BrowserTool{
 			NameDesc:        "browser_history",
-			DescriptionDesc: "Navigates browser history or refreshes the page. Input MUST be one of: 'back', 'forward', 'refresh'.",
+			DescriptionDesc: "Navigates browser history or refreshes the page. Pass {\"__arg1\": \"back\"} (one of: back, forward, refresh).",
 			SessionID:       sessionID,
 			ActionType:      "browser_history",
 		},
