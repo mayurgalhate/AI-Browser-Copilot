@@ -1,0 +1,24 @@
+# Environment variables
+.env
+**/.env
+!.env.example
+!**/.env.example
+
+# Go build & cache artifacts
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+.go-cache/
+backend/bin/
+
+# Node / Frontend
+node_modules/
+**/node_modules/
+extension/dist/
+package-lock.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
