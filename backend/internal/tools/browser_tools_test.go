@@ -140,3 +140,70 @@ func TestSessionManager_ConcurrentDispatches(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRequiresApproval(t *testing.T) {
+	if !RequiresApproval("click") || !RequiresApproval("fill_input") || !RequiresApproval("navigate") || !RequiresApproval("browser_history") {
+		t.Fatal("expected mutating actions to require approval")
+	}
+	if RequiresApproval("extract_content") || RequiresApproval("extract_elements") || RequiresApproval("get_current_url") || RequiresApproval("scroll") {
+		t.Fatal("expected read-only/scroll actions not to require approval")
+	}
+}
+
+func TestSessionManager_ApprovalApprovedAndRejected(t *testing.T) {
+	// 1. Approved flow
+	sm := &SessionManager{
+		PendingActions:   make(map[string]chan string),
+		PendingApprovals: make(map[string]chan bool),
+		RequireApproval:  true,
+	}
+	sm.SendToBrowser = func(sessionID string, msg []byte) error {
+		var appr ApprovalRequest
+		if err := json.Unmarshal(msg, &appr); err == nil && appr.Type == "approval_request" {
+			go sm.ResolveApproval(appr.RequestID, true)
+			return nil
+		}
+		var req ActionRequest
+		if err := json.Unmarshal(msg, &req); err == nil && req.RequestID != "" {
+			go sm.ResolveAction(req.RequestID, "clicked after approval")
+			return nil
+		}
+		return nil
+	}
+
+	res, err := sm.DispatchAction("sess-1", "click", "btn-1", "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res != "clicked after approval" {
+		t.Fatalf("expected 'clicked after approval', got %q", res)
+	}
+
+	// 2. Rejected flow (action must NOT be dispatched to browser)
+	actionDispatched := false
+	sm2 := &SessionManager{
+		PendingActions:   make(map[string]chan string),
+		PendingApprovals: make(map[string]chan bool),
+		RequireApproval:  true,
+	}
+	sm2.SendToBrowser = func(sessionID string, msg []byte) error {
+		var appr ApprovalRequest
+		if err := json.Unmarshal(msg, &appr); err == nil && appr.Type == "approval_request" {
+			go sm2.ResolveApproval(appr.RequestID, false)
+			return nil
+		}
+		actionDispatched = true
+		return nil
+	}
+
+	res, err = sm2.DispatchAction("sess-1", "click", "btn-1", "")
+	if err != nil {
+		t.Fatalf("unexpected error on rejection: %v", err)
+	}
+	if res != "Action rejected by user" {
+		t.Fatalf("expected 'Action rejected by user', got %q", res)
+	}
+	if actionDispatched {
+		t.Fatal("expected rejected action NOT to be dispatched to browser")
+	}
+}

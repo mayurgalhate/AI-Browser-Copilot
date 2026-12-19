@@ -11,6 +11,14 @@ export interface ActionResponse {
   error?: string;
 }
 
+export interface ApprovalRequest {
+  type: 'approval_request';
+  request_id: string;
+  action: string;
+  target?: string;
+  value?: string;
+}
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'system' | 'ai';

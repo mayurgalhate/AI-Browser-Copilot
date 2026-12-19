@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import type { ChatMessage } from '../types/messages';
+import type { ApprovalRequest, ChatMessage } from '../types/messages';
 
 declare const chrome: any;
 
 export function useCopilotChat() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [wsStatus, setWsStatus] = useState<'connected' | 'disconnected' | 'connecting'>('connecting');
+  const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
 
   useEffect(() => {
     try {
@@ -30,6 +31,8 @@ export function useCopilotChat() {
         }
       } else if (message.type === "AI_MESSAGE") {
         setMessages(prev => [...prev, { id: Date.now().toString(), sender: 'ai', text: message.text }]);
+      } else if (message.type === "APPROVAL_REQUEST") {
+        setPendingApproval(message.approval);
       }
     };
 
@@ -41,9 +44,32 @@ export function useCopilotChat() {
     setMessages(prev => [...prev, message]);
   };
 
+  const respondToApproval = (approved: boolean) => {
+    if (!pendingApproval) return;
+    const req = pendingApproval;
+    setPendingApproval(null);
+
+    chrome.runtime.sendMessage({
+      type: "APPROVAL_RESPONSE",
+      request_id: req.request_id,
+      approved
+    });
+
+    setMessages(prev => [
+      ...prev,
+      {
+        id: Date.now().toString(),
+        sender: 'system',
+        text: `${approved ? '✅ Approved' : '❌ Rejected'} action: ${req.action}${req.target ? ` (${req.target})` : ''}`
+      }
+    ]);
+  };
+
   return {
     messages,
     wsStatus,
-    addMessage
+    pendingApproval,
+    addMessage,
+    respondToApproval
   };
 }

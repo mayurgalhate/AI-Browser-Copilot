@@ -114,7 +114,13 @@ func WsHandler(c *gin.Context) {
 			break
 		}
 
-		// Parse message from browser
+		// Parse structured messages from browser (approval_response or action_response)
+		var appr brtools.ApprovalResponse
+		if err := json.Unmarshal(message, &appr); err == nil && appr.Type == "approval_response" && appr.RequestID != "" {
+			brtools.GlobalSessionManager.ResolveApproval(appr.RequestID, appr.Approved)
+			continue
+		}
+
 		var resp brtools.ActionResponse
 		if err := json.Unmarshal(message, &resp); err == nil && resp.RequestID != "" {
 			// This is a tool response
