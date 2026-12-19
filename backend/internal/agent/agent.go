@@ -2,14 +2,28 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
+	"time"
 
 	"browser-copilot-backend/internal/config"
+	"browser-copilot-backend/internal/db"
 	brtools "browser-copilot-backend/internal/tools"
 	"github.com/tmc/langchaingo/agents"
 	"github.com/tmc/langchaingo/chains"
 	"github.com/tmc/langchaingo/llms/openai"
 	"github.com/tmc/langchaingo/memory"
 )
+
+const (
+	maxHistoryTurns = 20
+	sessionTTL      = 24 * time.Hour
+)
+
+type chatTurn struct {
+	User string `json:"user"`
+	AI   string `json:"ai"`
+}
 
 // NewGroqLLM creates an LLM client pointing to Groq via OpenAI provider
 func NewGroqLLM() (*openai.LLM, error) {
@@ -23,6 +37,56 @@ func NewGroqLLM() (*openai.LLM, error) {
 	)
 }
 
+// loadSessionMemory restores prior conversation turns for sessionID from Redis.
+func loadSessionMemory(ctx context.Context, sessionID string) *memory.ConversationBuffer {
+	mem := memory.NewConversationBuffer()
+	if db.RDB == nil || sessionID == "" {
+		return mem
+	}
+
+	raw, err := db.RDB.Get(ctx, sessionID).Result()
+	if err != nil || raw == "" {
+		return mem
+	}
+
+	var turns []chatTurn
+	if err := json.Unmarshal([]byte(raw), &turns); err != nil {
+		slog.Warn("Failed to unmarshal Redis session history", "session_id", sessionID, "error", err)
+		return mem
+	}
+
+	for _, t := range turns {
+		_ = mem.ChatHistory.AddUserMessage(ctx, t.User)
+		_ = mem.ChatHistory.AddAIMessage(ctx, t.AI)
+	}
+	return mem
+}
+
+// saveSessionTurn appends the latest user/AI exchange to Redis with a rolling window.
+func saveSessionTurn(ctx context.Context, sessionID, userMsg, aiMsg string) {
+	if db.RDB == nil || sessionID == "" {
+		return
+	}
+
+	var turns []chatTurn
+	if raw, err := db.RDB.Get(ctx, sessionID).Result(); err == nil && raw != "" {
+		_ = json.Unmarshal([]byte(raw), &turns)
+	}
+
+	turns = append(turns, chatTurn{User: userMsg, AI: aiMsg})
+	if len(turns) > maxHistoryTurns {
+		turns = turns[len(turns)-maxHistoryTurns:]
+	}
+
+	data, err := json.Marshal(turns)
+	if err != nil {
+		return
+	}
+	if err := db.RDB.Set(ctx, sessionID, data, sessionTTL).Err(); err != nil {
+		slog.Warn("Failed to persist session history to Redis", "session_id", sessionID, "error", err)
+	}
+}
+
 // RunAgent executes a query using the agent with tools
 func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 	llm, err := NewGroqLLM()
@@ -31,10 +95,7 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 	}
 
 	browserTools := brtools.CreateBrowserTools(sessionID)
-
-	// Create conversational memory
-	// In a real app, you would load history from Postgres/Redis here
-	mem := memory.NewConversationBuffer()
+	mem := loadSessionMemory(ctx, sessionID)
 
 	executor, err := agents.Initialize(
 		llm,
@@ -48,5 +109,8 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 	}
 
 	res, err := chains.Run(ctx, executor, query)
+	if err == nil && res != "" {
+		saveSessionTurn(ctx, sessionID, query, res)
+	}
 	return res, err
 }
