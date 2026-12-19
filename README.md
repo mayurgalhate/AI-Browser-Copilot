@@ -14,14 +14,12 @@ Chrome extension copilot with **Ask** and **Act** modes for page Q&A and browser
 
 ## Overview
 
-Traditional LLM chat interfaces lack live browser context and cannot act on the page. **AI Browser Copilot** bridges a React Chrome Extension sidebar to a Go backend over persistent WebSockets, giving a **LangChainGo** agent deterministic control over the active tab while persisting session memory in **Redis** and semantic page history in **PostgreSQL (`pgvector`)**.
+Copy-pasting web pages into a separate chat tab gets old fast. **AI Browser Copilot** puts a sidebar right inside Chrome that talks to a Go backend over WebSockets, so you can ask questions about the page you're reading or let the agent click, scroll, and fill forms for you.
 
-### Interaction Modes
+Session history lives in Redis, and pages you save get indexed in PostgreSQL (`pgvector`) so you can search across things you've read earlier.
 
-| Mode | Purpose | How It Works |
-| :--- | :--- | :--- |
-| **Ask** | Page Q&A, summarization, & history recall | Augments the query with top-k `pgvector` RAG chunks from remembered pages and uses `extract_content` on the active tab. |
-| **Act** | Autonomous browser control | Tags visible interactive DOM elements with deterministic `data-copilot-id` attributes and executes clicks, form fills, navigation, and scrolling. |
+* **Ask mode:** Reads the active tab (`extract_content`) and pulls relevant chunks from your saved `pgvector` history before answering.
+* **Act mode:** Tags visible buttons, links, and inputs with `data-copilot-id` so the agent can reliably click, type, scroll, and navigate without guessing CSS selectors.
 
 ---
 
