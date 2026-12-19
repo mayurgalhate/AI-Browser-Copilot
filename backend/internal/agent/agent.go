@@ -104,6 +104,11 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 		if ragDocs, ragErr := SearchRelevantPagesForSession(ctx, sessionID, strings.TrimPrefix(query, "[ASK MODE]"), 3); ragErr == nil && len(ragDocs) > 0 {
 			augmentedQuery = fmt.Sprintf("%s\n\n[Relevant Browsing History Context]:\n%s", query, strings.Join(ragDocs, "\n---\n"))
 		}
+	} else if strings.HasPrefix(query, "[ACT MODE]") {
+		augmentedQuery = fmt.Sprintf(
+			"%s\n\n[Instruction: You are in ACT MODE. Never fabricate search results or URLs. Use the browser tools (extract_elements, fill_input, click_element, navigate, scroll) to act on the real page, and start your final answer with 'AI: '.]",
+			query,
+		)
 	}
 
 	executor, err := agents.Initialize(
@@ -112,6 +117,9 @@ func RunAgent(ctx context.Context, sessionID, query string) (string, error) {
 		agents.ConversationalReactDescription,
 		agents.WithMemory(mem),
 		agents.WithMaxIterations(5),
+		agents.WithParserErrorHandler(agents.NewParserErrorHandler(func(_ string) string {
+			return "Format error: either call a tool using Thought/Action/Action Input, or start your final answer with 'AI: '."
+		})),
 	)
 	if err != nil {
 		return "", err
